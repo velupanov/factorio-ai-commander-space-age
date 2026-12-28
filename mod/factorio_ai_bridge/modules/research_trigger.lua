@@ -740,7 +740,6 @@ local function handle_build_entity_trigger(args, surface, force, tech, orders, a
     return report("missing_build_item", false, target)
   end
 
-  -- 严守零作弊：build-entity 触发只放虚影，交由平台枢纽或建筑机器人从真实库存建造
   local ghost = target_surface.create_entity {
     name = "entity-ghost",
     inner_name = entity_name,
@@ -981,7 +980,7 @@ end
 function T.mine_with_robots(args)
   local surface, force = util.surface(args.surface), util.force()
   local tech = force.technologies[args.tech]
-  if not tech then error("未知科技: " .. tostring(args.tech)) end
+  if not tech then error("Unknown technology: " .. tostring(args.tech)) end
   local orders = storage.research_trigger_orders
   local key = force.index .. ":" .. surface.index .. ":" .. tech.name
   local order = orders and orders[key]

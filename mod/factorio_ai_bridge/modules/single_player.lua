@@ -1,157 +1,287 @@
--- Single-player opt-in only. Link state, chat, approval and retry buffers disappear on load.
--- Inspired by Factorio Serf's localhost transport. FC1 pulls one reply fragment per request.
+-- The network session, voice requests and unapproved proposals are never saved.
+local UI = require("modules.companion_ui")
+local Work = require("modules.teammate")
 local M = {}
 local port, session, owner, pending, last, queue, next_audit
+local handlers, listening, read_aloud, speech, last_poll
 local CHUNK = 48000
 local function active()
   return owner and not game.is_multiplayer() and game.get_player(owner)
 end
-
-local function ask(player, text)
-  if not active() or owner ~= player.index then
-    player.print("Use /fai-link first in single player.")
-  elseif not text or not text:find("%S") or #text > 2000 then
-    player.print("Use /fai-ask TEXT (up to 2000 bytes).")
-  elseif #queue >= 8 then
-    player.print("Commander is busy. Please try again later.")
-  else
-    queue[#queue+1] = { question = text, player = player.name }
-    player.print(session and "Commander received your question." or "Queued. Waiting for the Windows relay and Mac.")
+local function say(p, text)
+  UI.say(p, text)
+  if read_aloud and session and p.index == owner then
+    speech = text
   end
 end
-
+local function refresh(p)
+  local linked = owner == p.index
+  local online = linked and session and last_poll and game.tick - last_poll < 3600
+  local status = not linked and "Offline" or online and "Connected" or "Waiting for relay"
+  UI.refresh(p, {
+    linked = linked,
+    online = online or false,
+    read = read_aloud,
+    listening = listening,
+    status = status .. "   /   " .. Work.status(),
+    pending = linked and pending and ("Approve " .. pending.action .. " above? " .. math.ceil(
+      (pending.expires - game.tick) / 60
+    ) .. " s") or nil,
+  })
+end
+local function reset(index)
+  owner, queue, pending, session, last, port = index, {}, nil, nil, nil, nil
+  listening, read_aloud, speech, last_poll = nil, false, nil, nil
+end
+local function link(p)
+  reset(p.index)
+  UI.open(p)
+  UI.say(p, "Waiting for the local relay. Keep the game unpaused.")
+  refresh(p)
+end
+local function approve(p)
+  local o = pending
+  if p.index ~= owner or not o or o.expires <= game.tick or o.surface ~= p.surface.name then
+    say(p, "No current proposal on this surface.")
+    return
+  end
+  pending = nil
+  local ok, text = pcall(Work.begin, handlers, p, o)
+  if not ok then
+    log("[Engineer] " .. tostring(text))
+  end
+  say(p, ok and text or "I could not start that order. Check the site and engineer.")
+end
+local function action(p, id, text)
+  if id == "link" then
+    if owner == p.index then
+      reset(nil)
+      UI.say(p, "Disconnected.")
+    else
+      link(p)
+    end
+  elseif id == "clear" then
+    reset(owner)
+    UI.clear(p)
+  elseif id == "stop" then
+    pending = nil
+    queue = {}
+    say(p, Work.stop(p))
+  elseif id == "give" then
+    say(p, Work.give(p))
+  elseif id == "approve" then
+    approve(p)
+  elseif id == "cancel" then
+    pending = nil
+    say(p, "Proposal cancelled.")
+  elseif id == "read" then
+    read_aloud = not read_aloud
+    speech = read_aloud and "Spoken replies enabled." or false
+  elseif id == "mic" and session and not listening then
+    listening = { id = tostring(game.tick), start = game.tick }
+  elseif id == "send" then
+    text = (text or ""):match("^%s*(.-)%s*$")
+    if text == "" or #text > 2000 then
+      UI.say(p, "Enter up to 2000 bytes.")
+      return false
+    end
+    local cmd = text:lower()
+    local name, n = cmd:match("^give ([%w%-_]+) (%d+)$")
+    if cmd == "clear" then
+      return action(p, "clear")
+    end
+    if cmd == "give missing" then
+      return action(p, "give")
+    end
+    if cmd == "stay" then
+      cmd = "stop"
+    end
+    if cmd == "approve" or cmd == "cancel" or cmd == "stop" then
+      UI.say(p, text, "You")
+      return action(p, cmd)
+    end
+    if name then
+      UI.say(p, text, "You")
+      say(p, Work.give(p, name, tonumber(n)))
+    elseif owner ~= p.index then
+      UI.say(p, "Press Link or type /fai-link first.")
+      return false
+    elseif #queue >= 8 then
+      UI.say(p, "Eight messages are waiting. Try again shortly.")
+      return false
+    else
+      UI.say(p, text, "You")
+      queue[#queue + 1] = { question = text, player = p.name }
+    end
+  end
+  refresh(p)
+  return true
+end
 function M.chat(e)
-  if active() and owner == e.player_index and type(e.message) == "string" and
-     e.message:lower():match("^[@!]ai ") then
-    ask(game.get_player(owner), e.message:sub(5))
+  if active() and owner == e.player_index and type(e.message) == "string" then
+    local text = e.message
+    if text:lower():match("^[@!]ai ") then
+      text = text:sub(5)
+    elseif not text:lower():match("^%s*approve%s*$") then
+      return
+    end
+    action(active(), "send", text)
     return true
   end
 end
 
 function M.tick()
-  if active() then pcall(helpers.recv_udp, owner) end
+  if game.is_multiplayer() then
+    return
+  end
+  if active() then
+    pcall(helpers.recv_udp, owner)
+  end
+  if game.tick % 15 ~= 0 then
+    return
+  end
+  for _, p in pairs(game.connected_players or {}) do
+    if p.index == owner then
+      if pending and (game.tick >= pending.expires or p.surface.name ~= pending.surface) then
+        pending = nil
+        say(p, "Proposal expired.")
+      end
+      if listening and game.tick - listening.start > 1800 then
+        listening = nil
+        UI.say(p, "Dictation timed out. Check the relay.")
+      end
+    end
+    Work.tick(handlers, p, function(text)
+      say(p, text)
+    end)
+    refresh(p)
+  end
 end
 
 function M.alert(power)
-  if not session or not active() or #queue > 0 then return end
+  if not session or not active() or #queue > 0 then
+    return
+  end
   for _, net in ipairs(power.networks or {}) do
-    if net.sampled > 0 and net.satisfaction < storage.config.power_threshold and
-       power.surface == game.get_player(owner).surface.name then
+    if
+      net.sampled > 0
+      and net.satisfaction < storage.config.power_threshold
+      and power.surface == game.get_player(owner).surface.name
+    then
       queue[1] = { alert = "low_power", satisfaction = net.satisfaction }
       break
     end
   end
 end
 
-local blocks = {
-  solar = {"solar-panel", "accumulator", "substation"},
-  steam = {"boiler", "steam-engine", "offshore-pump", "pipe", "transport-belt", "inserter", "small-electric-pole"},
-  smelting = {"stone-furnace", "transport-belt", "inserter", "small-electric-pole"},
-}
-
 local function snapshot(player)
   local unlocked = {}
-  for _, name in ipairs({"assembling-machine-1", "assembling-machine-2", "assembling-machine-3",
-                         "solar-panel", "accumulator", "substation", "boiler", "steam-engine", "offshore-pump",
-                         "pipe", "transport-belt", "inserter", "small-electric-pole", "stone-furnace"}) do
+  for _, name in ipairs({
+    "assembling-machine-1",
+    "assembling-machine-2",
+    "assembling-machine-3",
+    "solar-panel",
+    "accumulator",
+    "substation",
+    "boiler",
+    "steam-engine",
+    "offshore-pump",
+    "pipe",
+    "transport-belt",
+    "inserter",
+    "small-electric-pole",
+    "stone-furnace",
+  }) do
     local recipe = player.force.recipes[name]
     unlocked[name] = recipe and recipe.enabled or false
   end
-  return {x = math.floor(player.position.x), y = math.floor(player.position.y),
-          surface = player.surface.name, unlocked = unlocked}
+  return {
+    x = math.floor(player.position.x),
+    y = math.floor(player.position.y),
+    surface = player.surface.name,
+    unlocked = unlocked,
+    teammate = Work.snapshot(),
+  }
 end
 
-local function propose(h, p, a, id)
-  local s, desc = p.surface.name
-  local action = a.action
-  local proposal = { surface = s, action = action, code = id:sub(1,8), expires = game.tick + 7200 }
-  local result = {}
-  local allowed = (action == "iron-plate" or action == "copper-plate") and blocks.smelting or
-                  (action == "solar" or action == "steam") and blocks[action]
-  if allowed then
-    assert(s == "nauvis" and type(a.entities) == "table" and #a.entities >= 1 and #a.entities <= 500)
-    local list = {}
-    local minx, maxx, miny, maxy = math.huge, -math.huge, math.huge, -math.huge
-    for _, e in ipairs(a.entities) do
-      local found = false
-      for _, name in ipairs(allowed) do if e.n == name then found = true; break end end
-      assert(found and (not e.d or e.d == 0 or e.d == 4 or e.d == 8 or e.d == 12))
-      assert(math.abs(e.x - p.position.x) <= 512 and math.abs(e.y - p.position.y) <= 512)
-      list[#list+1] = {n = e.n, x = e.x, y = e.y, d = e.d or 0}
-      minx, maxx = math.min(minx, e.x), math.max(maxx, e.x)
-      miny, maxy = math.min(miny, e.y), math.max(maxy, e.y)
-    end
-    local build = { mode = "ghost", atomic = true, surface = s, entities = list }
-    local check = h.check_placement(build)
-    result.need, result.preflight, result.conflicts = check.need, check.preflight, check.conflicts
-    if check.preflight.conflict > 0 or not next(check.need) then return result end
-    result.missing_from_backpack = {}
-    desc = ("%s ghosts on %s, centers (%g,%g) to (%g,%g)."):format(action, s, minx, miny, maxx, maxy)
-    for _, name in ipairs(allowed) do
-      local count = check.need[name] or 0
-      desc = desc .. " " .. count .. " " .. name
-      result.missing_from_backpack[name] = math.max(0, count - p.get_item_count(name))
-    end
-    build.dry_run = nil
-    proposal.build = build
-  elseif action == "spawn" then
-    desc = "Spawn or locate the main engineer near you without a starter kit."
-  elseif action == "follow" then
-    desc = "Queue five minutes of following you for the main engineer."
-  elseif action == "stop" then
-    desc = "Clear the main engineer's current queue."
-  else
-    error("Unknown proposal")
-  end
-  pending = proposal
-  result.approval = proposal.code
-  p.print("[Commander] " .. desc .. " Use /fai-approve " .. pending.code ..
-          " within 2 game minutes or /fai-cancel. Only the latest proposal is valid.")
-  return result
-end
-
-local function approve(h, e)
-  local p = active()
-  if not p or e.player_index ~= owner then return end
-  local a = pending
-  if not a or a.code ~= e.parameter or a.expires < game.tick or a.surface ~= p.surface.name then
-    p.print("No matching current proposal on this surface.")
-    return
+local errors = {
+  robots = "The entire blueprint needs coverage from one network with construction robots.",
+  conflict = "Placement blocked or already built. Choose another site.",
+  busy = "I'm busy. Use Stop before replacing this order.",
+  locked = "Required buildings have not been researched.",
+  surface = "The engineer is on another surface or force.",
+  recipe = "I cannot handcraft this recipe. Check research or request a line.",
+  line = "Choose an unlocked, single-product recipe for assembling machine 1 with solid inputs.",
+  target = "No nearby machine accepts that item right now.",
+  range = "Use a nearby location within 512 tiles.",
+  item = "Use a regular item and a whole count within bounds.",
+}
+local function propose(h, p, a)
+  if pending and pending.expires > game.tick then
+    return { error = "pending" }
   end
   pending = nil
-  local ok, res = pcall(function()
-    if a.build then return h.build(a.build) end -- atomic preflight is repeated by the builder
-    if a.action == "spawn" then
-      return h.spawn_ai_engineer({id = "main", surface = a.surface, position = p.position, no_starter_kit = true})
+  local o, res = Work.prepare(h, p, a)
+  if not o then
+    if errors[res.error] then
+      UI.say(p, errors[res.error])
     end
-    return h.control_agent({id = "main", action = a.action, params = {player = owner, ticks = 18000}})
-  end)
-  if not ok or not res or res.accepted == false then
-    p.print("Action rejected. Check location, placement conflicts and engineer status.")
-  else
-    p.print("Commander accepted " .. a.action .. (res.job and (" (job " .. res.job .. ")") or ""))
+    return res
   end
+  o.expires = game.tick + 7200
+  o.previous = storage.companion_work and storage.companion_work.order
+  pending = o
+  res.approval = true
+  UI.say(p, o.description .. " Type approve or cancel within two game minutes.", "Order")
+  refresh(p)
+  return res
 end
-
 local function dispatch(h, p, r, id, source)
   local cmd, a = r.cmd, r.args or {}
   if cmd == "poll" and not session then
     port, session, next_audit = source, id, game.tick + 18000
-    p.print("[Commander] Connected. Use /fai-ask and keep the game unpaused.")
+    UI.say(p, "Connected. Ask me to follow you or give me a job.")
   end
-  if source ~= port or (cmd ~= "poll" and r.session ~= session) then return {relink = true} end
+  if not session or source ~= port or (cmd ~= "poll" and r.session ~= session) then
+    return { relink = true }
+  end
   if cmd == "poll" then
+    last_poll = game.tick
+    if listening and type(a.voice) == "table" and a.voice.id == listening.id and r.session == session then
+      listening = nil
+      if type(a.voice.draft) == "string" and #a.voice.draft > 0 and #a.voice.draft <= 2000 then
+        UI.draft(p, a.voice.draft)
+      else
+        UI.say(p, "No speech recognized. Check the Windows English speech pack and microphone.")
+      end
+    end
     local event = table.remove(queue, 1)
-    if not event and game.tick >= next_audit then
-      event = {alert = "audit"}
+    if not event and game.tick >= next_audit and not pending then
+      event = { alert = "audit" }
       next_audit = game.tick + 18000
     end
-    return {session = session, event = event, context = event and snapshot(p) or nil}
+    local speak = speech
+    speech = nil
+    return {
+      session = session,
+      event = event,
+      context = event and snapshot(p) or nil,
+      listen = listening and listening.id,
+      speak = speak,
+    }
   end
-  if cmd == "reply" then return h.chat_reply({message = a.message}) end
-  if cmd == "propose" then return propose(h, p, a, id) end
-  local q = {surface = p.surface.name}
-  if cmd == "power" then return {budget = h.power_budget(q), sample = h.power(q)} end
+  if cmd == "reply" then
+    assert(type(a.message) == "string" and #a.message <= 2000)
+    say(p, a.message)
+    return { sent = true }
+  end
+  if cmd == "propose" then
+    return propose(h, p, a)
+  end
+  local q = { surface = p.surface.name }
+  if cmd == "power" then
+    return { budget = h.power_budget(q), sample = h.power(q) }
+  end
   if cmd == "audit" then
     q.center, q.radius = p.position, math.min(128, math.max(8, tonumber(a.radius) or 64))
     return h.audit_existing_factory(q)
@@ -161,39 +291,57 @@ local function dispatch(h, p, r, id, source)
     q.items = a.items
     return h.production(q)
   end
+  if cmd == "supplies" then
+    assert(type(a.items) == "table" and #a.items <= 24)
+    return Work.supplies(p, a.items)
+  end
   if cmd == "inventory" then
     local counts = {}
     assert(type(a.items) == "table" and #a.items <= 24)
     for _, item in ipairs(a.items) do
-      if prototypes.item[item] then counts[item] = p.get_item_count(item) end
+      if prototypes.item[item] then
+        counts[item] = p.get_item_count(item)
+      end
     end
     return counts
   end
-  if cmd == "engineers" then return h.agent_status({}) end
+  if cmd == "engineers" then
+    return h.agent_status({})
+  end
   error("Unknown command")
 end
 
 local function packet(h, e)
   local p = active()
-  if not p or e.player_index ~= owner then return end
+  if not p or e.player_index ~= owner then
+    return
+  end
   local id, index, body = e.payload:match("^FC1 (%x+) (%d+)\n(.*)$")
-  if not id or #id ~= 32 or #body > CHUNK then return end
+  if not id or #id ~= 32 or #body > CHUNK then
+    return
+  end
   index = tonumber(index)
   if not last or last.id ~= id or last.port ~= e.source_port then
-    if index ~= 1 then return end
+    if index ~= 1 then
+      return
+    end
     local ok, data = pcall(function()
       return dispatch(h, p, helpers.json_to_table(body), id, e.source_port)
     end)
-    local encoded, out = pcall(helpers.table_to_json, {ok = ok, data = ok and data or nil})
-    if not encoded or #out > 64 * CHUNK then out = '{"ok":false}' end
+    local encoded, out = pcall(helpers.table_to_json, { ok = ok, data = ok and data or nil })
+    if not encoded or #out > 64 * CHUNK then
+      out = '{"ok":false}'
+    end
     local parts, start = {}, 1
     while start <= #out do
       local stop = math.min(start + CHUNK, #out + 1)
-      while stop <= #out and out:byte(stop) >= 128 and out:byte(stop) < 192 do stop = stop - 1 end
-      parts[#parts+1] = out:sub(start,stop-1)
+      while stop <= #out and out:byte(stop) >= 128 and out:byte(stop) < 192 do
+        stop = stop - 1
+      end
+      parts[#parts + 1] = out:sub(start, stop - 1)
       start = stop
     end
-    last = {port = e.source_port, id = id, parts = parts}
+    last = { port = e.source_port, id = id, parts = parts }
   end
   if last.parts[index] then
     local header = ("FC1 %s %d %d\n"):format(id, index, #last.parts)
@@ -202,25 +350,55 @@ local function packet(h, e)
 end
 
 function M.register(h)
-  commands.add_command("fai-link", "Enable the local single-player relay for this load.", function(e)
-    if not e.player_index or game.is_multiplayer() then return end
-    owner, queue, pending, session, last, port = e.player_index, {}, nil, nil, nil, nil
-    game.get_player(owner).print("Waiting for the local relay. Use /fai-unlink to disconnect.")
+  handlers = h
+  local function add(name, help, cb)
+    commands.add_command("fai-" .. name, help, function(e)
+      if e.player_index and not game.is_multiplayer() then
+        cb(game.get_player(e.player_index), e)
+      end
+    end)
+  end
+  add("link", "Connect to the local single-player relay.", link)
+  add("chat", "Open the engineer window.", function(p)
+    UI.open(p)
+    refresh(p)
   end)
-  commands.add_command("fai-unlink", "Disable the relay.", function(e)
-    if active() and e.player_index == owner then
-      owner, pending, session, last, queue, port = nil, nil, nil, nil, nil, nil
-      game.get_player(e.player_index).print("Commander disconnected.")
+  add("unlink", "Disconnect the relay.", function(p)
+    if p.index == owner then
+      action(p, "link")
     end
   end)
-  commands.add_command("fai-ask", "Send a question to Commander.", function(e)
-    if e.player_index and not game.is_multiplayer() then ask(game.get_player(e.player_index), e.parameter) end
+  add("ask", "Send a message to the engineer.", function(p, e)
+    action(p, "send", e.parameter)
   end)
-  commands.add_command("fai-approve", "Approve one displayed proposal.", function(e) approve(h, e) end)
-  commands.add_command("fai-cancel", "Cancel pending approval.", function(e)
-    if active() and e.player_index == owner then pending = nil; active().print("Proposal cancelled.") end
+  add("approve", "Approve the displayed order once.", function(p, e)
+    if not e.parameter or e.parameter == "" then
+      action(p, "approve")
+    end
   end)
-  script.on_event(defines.events.on_udp_packet_received, function(e) pcall(packet, h, e) end)
+  add("cancel", "Discard the pending proposal.", function(p)
+    action(p, "cancel")
+  end)
+  add("stop", "Stop the current job.", function(p)
+    action(p, "stop")
+  end)
+  local function gui(e)
+    if game.is_multiplayer() then
+      return
+    end
+    local p = game.get_player(e.player_index)
+    UI.handle(p, e, function(id, text)
+      return action(p, id, text)
+    end)
+    if not p.gui.screen.fai_engineer_window then
+      listening = nil
+    end
+    refresh(p)
+  end
+  script.on_event(defines.events.on_gui_click, gui)
+  script.on_event(defines.events.on_gui_confirmed, gui)
+  script.on_event(defines.events.on_udp_packet_received, function(e)
+    pcall(packet, h, e)
+  end)
 end
-
 return M

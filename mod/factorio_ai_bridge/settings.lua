@@ -1,4 +1,3 @@
--- Factorio AI Bridge 原生 Mod 设置（设置 → Mod 设置 → 地图，支持运行时实时生效）
 data:extend({
   {
     type = "string-setting",
@@ -58,7 +57,7 @@ data:extend({
     type = "string-setting",
     name = "fai-chat-prefix",
     setting_type = "runtime-global",
-    default_value = "[AI 工程师]",
+    default_value = "[Engineer]",
     allow_blank = false,
     order = "c-a",
   },

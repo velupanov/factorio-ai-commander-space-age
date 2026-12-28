@@ -4,12 +4,13 @@ Private pairing for one player
 Keep this archive and the pair folder private. They contain the certificate and
 key for your connection to the Mac. They do not contain a model API key.
 
-1. Extract the entire outer archive into a private folder on your PC.
+1. Close Factorio and the old FactoryBridge. Extract the entire outer archive
+   into a new private folder. Use both the new mod and the new relay.
 2. Connect both computers to the same home network by Wi-Fi or Ethernet.
    Keep the Mac awake with Commander running. The destination is in pair\mac.txt
    (TCP 28443 by default). Tailscale is optional for a separate VPN pairing.
 3. Press Win+R, enter %APPDATA%\Factorio\mods and copy just the inner
-   factorio_ai_bridge_0.2.10.zip there. Leave that zip compressed. For portable
+   factorio_ai_bridge_0.3.0.zip there. Leave that zip compressed. For portable
    Factorio use its own mods folder. Disable other copies of AI Bridge.
 4. In Steam, open Factorio > Properties > General > Launch Options. Add
    --enable-lua-udp 27200
@@ -21,41 +22,65 @@ key for your connection to the Mac. They do not contain a model API key.
    (normally ~), type /fai-link, then close the console and unpause.
    Wait for "Connected". If you restart the relay, type /fai-link again.
 
-Try each in the game console
-   /fai-ask help
-   /fai-ask spawn
-   /fai-ask follow
-   /fai-ask power
-   /fai-ask audit
-   /fai-ask ratio electronic-circuit 2
-   /fai-ask size 900
-   /fai-ask block iron-plate 6 40 20
-   /fai-ask block steam 2 50 30
-   /fai-ask solar 900 60 40
+Open Engineer or type /fai-chat to reopen the window. Type a message and use
+Enter or Send. Click Approve or type approve for the displayed job. One order
+is pending at a time for two minutes of simulation. Cancel discards it. Stop
+interrupts work and following. Previously placed buildings and ghosts stay.
+You can also use /fai-ask TEXT, /fai-approve, /fai-cancel and /fai-stop.
 
-The last example proposes a solar field for 900 kW plus reserve at absolute
-X=60, Y=40 on Nauvis. Choose a nearby clear area with the required research.
-The link substation extends north of the anchor. Inspect the displayed counts
-and coordinates. If you want the change, type /fai-approve followed by the
-8-character code shown in your game. Use /fai-cancel to discard the proposal.
-Only the latest code works. It expires after two minutes of simulation time.
-All blocks queue ghosts for you or your bots to build and connect. A block
-takes a kind, count and X Y anchor. Use iron-plate or copper-plate for 1-20
-stone furnaces with ore and coal inputs. Steam takes 1-20 boilers plus two
-engines per boiler. Choose a north-facing shoreline for the offshore pump.
-Connect external feeds, prime the inserters and link the grid yourself.
-Spawn creates a character with no free starter materials. Follow queues five
-minutes of following. Use /fai-ask stop and approve to clear its queue.
+A first test
+   1. Type follow me and approve. The engineer arrives empty-handed.
+   2. Type craft iron-gear-wheel 3 and approve. This takes six iron plates.
+   3. Put plates in a nearby chest, or stand close and press Give missing.
+      The engineer picks up real items and crafts them, then follows you.
+   4. Ask "Improve my factory. Check power and material shortages first."
+      Review the finding and any proposed order before approving.
 
-With ChatGPT enabled on the Mac
-   /fai-ask Why are my furnaces slow? Check power and input shortages.
-   /fai-ask Compare two ways to make 3 green circuits per second under 1 MW.
-   /fai-ask How much power should I add, and which materials am I missing?
+More examples for the window
+   give iron-plate 5                Hand over your own items immediately
+   fetch iron-plate 20              Collect from friendly supply chests
+   belt copper-plate 5              Take items directly from belts
+   collect iron-gear-wheel 3        Pick up machine or line outputs
+   supply iron-plate 10             Feed a compatible nearby assembler
+   refuel coal 10                   Deliver coal to a nearby boiler
+   line iron-gear-wheel 1           Build a chest-fed production row
+   line iron-gear-wheel 2 50 30     Two rows starting at X 50, Y 30
+   power                            Estimate generation and load
+   audit                            Look for recurring bottlenecks
+   ratio electronic-circuit 2       Compare options for two circuits per second
+   size 900                         Size 900 kW plus reserve
+   block iron-plate 6 40 20         Place six furnaces at X 40, Y 20
+   block steam 2 50 30              Place two boilers on a north-facing shore
+   solar 900 60 40                  Plan solar on clear ground near X 60, Y 40
+   bots solar 900 60 40             Use a construction network for this field
 
-Local power and production alerts run without AI. Free text and selected game
-measurements, including your player name, may be sent by the Mac to OpenAI.
-Do not put personal information or credentials in chat. Other applications
-running on your PC can access localhost UDP. Use this on a trusted PC only.
+Construction uses real parts. You need research, a reachable site and enough
+room. A row uses assembling machine 1, two inserters, two iron chests and two
+small poles. Supply ingredients to the west chest, connect power and collect
+from the east. External ore, coal, water and power connections are yours.
+A bots order places ghosts only when one network with construction robots
+covers the entire site. Robots still need the parts to finish.
+
+Supply searches use normal-quality materials within 48 tiles of the original
+order. Ordinary chests and provider or storage chests are eligible. Disable
+automatic chest supply or crafting in the mod settings if you prefer.
+While waiting for parts, the engineer can take one side order to fetch, craft,
+collect, use a belt or build a row, then resume the original job.
+
+Voice and history
+   Dictate starts one local Windows recognition attempt. Wait for the relay,
+   speak one sentence, check the text and press Send. Voice off toggles spoken
+   replies. These use Windows PowerShell and System.Speech with an installed
+   English desktop recognizer, a working microphone and a local voice.
+   If speech is unavailable, use text. No microphone audio goes to the Mac.
+   Clear erases the last 80 entries in this save, any draft, pending messages
+   and approval. It resets the Mac conversation. Approved work continues.
+   Earlier saves, backups and the game's own console history are separate.
+
+Local power and production alerts run without AI. The Mac can send your typed
+or confirmed messages, player name, recent conversation and selected factory
+measurements to OpenAI. Keep personal details and credentials out of chat.
+Only use this setup on a trusted PC. Other local apps can access localhost UDP.
 
 Use /fai-unlink to disconnect the save and close the relay window to quit.
 Unlinking does not undo approved jobs. No second game, server or RCON needed.

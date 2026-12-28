@@ -1,7 +1,3 @@
--- AI 工程师：脚本生成的独立角色实体（Puppet Character），不接管任何玩家。
--- on_tick 中以 60 UPS 运行状态机：IDLE / WALKING / CLEARING / MINING / BUILDING / REFUELING /
--- SUPPLYING / CRAFTING / REPAIRING / COMBAT / FLEEING / DEAD。
--- 所有可变状态都在 storage.agents 与 storage.path_requests 中；主角色同时写入 storage.ai_character。
 
 local util = require("modules.util")
 local Q = require("modules.event_queue")
@@ -95,7 +91,6 @@ local function sync_main()
 end
 
 ---------------------------------------------------------------------------
--- 生成 / 查询
 ---------------------------------------------------------------------------
 
 function A.exists(id)
@@ -106,9 +101,6 @@ function A.has_agents()
   return storage.agents ~= nil and next(storage.agents) ~= nil
 end
 
---- 施工派给谁：没指定工程师时，在所有活着、没停用、职责能施工（未设职责 / builder / custom / main）的工程师里
---- 挑手上活最少的（当前任务 + 排队任务），一样多时按名字排序取第一个。玩家开了多名工程师时，几份施工同时开工
---- （2026-11-29 玩家实测：所有施工排成一队，一个接一个）。
 local BUILDER_ROLES = { [""] = true, builder = true, custom = true, main = true }
 function A.pick_builder()
   local best, best_load = nil, nil
@@ -130,7 +122,6 @@ function A.entity_of(id)
   return nil
 end
 
---- 返回所有存活 AI 工程师角色实体的 unit_number 集合（纯数据快照，供 builder 判定 self_block）
 function A.entity_unit_set()
   local set = {}
   if not storage.agents then return set end
@@ -143,7 +134,6 @@ function A.entity_unit_set()
   return set
 end
 
---- 返回实体对应的 AI 工程师 id（非角色或非 AI 实体返回 nil）
 function A.id_of_entity(ent)
   if not (ent and ent.valid and ent.type == "character" and storage.agents) then return nil end
   for _, id in ipairs(util.sorted_keys(storage.agents)) do
@@ -153,7 +143,6 @@ function A.id_of_entity(ent)
   return nil
 end
 
---- instant 模式施工目标与 AI 角色重叠时，由协调层调用将同地表挡路角色挪到安全空位
 function A.step_aside(surface_index, box, near_pos)
   local surf = game.get_surface(surface_index)
   if not (surf and storage.agents and box) then return 0 end
@@ -189,7 +178,6 @@ function A.step_aside(surface_index, box, near_pos)
   return moved
 end
 
---- 清理过期寻路请求映射（on_nth_tick 由 control.lua 调度）
 function A.gc()
   if not storage.path_requests then return end
   for _, id in ipairs(util.sorted_keys(storage.path_requests)) do
@@ -200,7 +188,7 @@ end
 
 local function get(id)
   local a = storage.agents[id or "main"]
-  if not a then error("AI 工程师不存在: " .. tostring(id or "main") .. "（先调用 spawn_ai_engineer）") end
+  if not a then error("Engineer " .. tostring(id or "main") .. " (use spawn_ai_engineer first)") end
   return a
 end
 
@@ -209,7 +197,7 @@ local function draw_tag(a)
   a.tag = nil
   local c = a.entity
   if not (c and c.valid) then return end
-  local label = cfg().chat_prefix .. " " .. a.name
+  local label = cfg().chat_prefix == "[Engineer]" and a.name == "Engineer" and a.name or (cfg().chat_prefix .. " " .. a.name)
   if a.role and a.role ~= "" then
     label = label .. " [" .. a.role .. "]"
   end
@@ -227,7 +215,6 @@ local function draw_tag(a)
   if ok then a.tag = obj end
 end
 
---- 运行期 Mod 设置变更联动：即时刷新角色头顶标签，或调整已阵亡角色的重生倒计时
 function A.on_setting_changed(setting_name)
   if not storage.agents then return end
   if setting_name == "fai-chat-prefix" then
@@ -286,10 +273,6 @@ local function reset_agent_on_respawn(a, c, p)
   for _, qt in ipairs(a.tasks) do reset_task_on_respawn(qt) end
 end
 
---- spawn_ai_engineer(x, y, name, role, task, zone)：在 (x, y) 附近生成独立角色；若原角色已阵亡则原地/基地重生并保留未完成任务队列
---- 与 freeplay 玩家对等的开局初始物品：手枪 1 + 普通弹匣 10。
---- 合规硬门禁：当 allow_cheats=false 且 free_materials=false 时，严禁在非初始 Nauvis 开局、
---- 外星地表、显式 no_starter_kit=true 或重生时白送手枪与弹匣。
 local function give_starter_kit(c, surf, allow_starter_kit)
   if not (c and c.valid) then return false end
   if not allow_starter_kit then return false end
@@ -319,7 +302,7 @@ function A.spawn(args)
   if old then
     local old_surf = (old.entity and old.entity.valid and old.entity.surface.name) or old.surface
     if req_surf and old_surf and old_surf ~= req_surf then
-      error("AI 工程师 " .. tostring(id) .. " 已存在于地表 " .. tostring(old_surf) .. "，不能跨地表复用同一 ID")
+      error("Engineer " .. tostring(id) .. " already exists on " .. tostring(old_surf) .. ". IDs cannot be shared across surfaces.")
     end
   end
   if old and old.entity and old.entity.valid then
@@ -345,9 +328,9 @@ function A.spawn(args)
   local has_explicit_pos = (args.position ~= nil) or (args.x ~= nil) or (args.y ~= nil)
   local want = util.pos(args.position or (has_explicit_pos and { args.x or 0, args.y or 0 }) or (old and old.home) or { 0, 0 })
   local p = surf.find_non_colliding_position("character", want, 32, 0.5)
-  if not p then error("附近找不到可站立的位置") end
+  if not p then error("No safe place nearby") end
   local c = surf.create_entity { name = "character", position = p, force = force }
-  if not c then error("生成角色失败") end
+  if not c then error("Failed to create character") end
   c.color = cfg().agent_color
   local gcfg = cfg() or {}
   local strict_nocheat = (not gcfg.allow_cheats) and (not gcfg.free_materials)
@@ -383,7 +366,7 @@ function A.spawn(args)
   local task_desc = extract_task_desc(args) or ""
   local a = {
     id = id,
-    name = args.name or "AI 工程师",
+    name = args.name or "Engineer",
     entity = c,
     home = { x = p.x, y = p.y },
     surface = surf.name,
@@ -405,7 +388,6 @@ function A.spawn(args)
   storage.agents[id] = a
   draw_tag(a)
   sync_main()
-  -- 起始物品只在明确允许作弊时发放（拟真模式下 AI 从零开始）
   if args.items and cfg().allow_cheats then
     for _, name in ipairs(util.sorted_keys(args.items)) do
       c.insert { name = name, count = args.items[name] }
@@ -426,10 +408,8 @@ function A.spawn(args)
 end
 
 ---------------------------------------------------------------------------
--- 任务队列
 ---------------------------------------------------------------------------
 
---- 有没有哪位工程师的队列（当前任务 + 排队任务）里挂着这个施工任务（只读，给孤儿任务看门狗用）
 function A.job_has_worker(job_id)
   for _, a in pairs(storage.agents or {}) do
     if a.task and a.task.kind == "build" and a.task.job == job_id then return true end
@@ -444,8 +424,6 @@ function A.enqueue(id, task, front)
   local a = get(id)
   if front then
     if a.task then
-      -- 被插队的任务回来时要重新设走路目标（插队任务结束会清掉 a.goal；2.1.24 实机：带着旧的 walking 标记
-      -- 回来走向空目标，util.dist 报错、施工任务被丢掉，任务永远停在 running）
       a.task.walking = nil
       table.insert(a.tasks, 1, a.task)
     end
@@ -469,7 +447,6 @@ function A.clear(id)
 end
 
 ---------------------------------------------------------------------------
--- 寻路与行走
 ---------------------------------------------------------------------------
 
 local function request_path(a)
@@ -522,7 +499,7 @@ function A.on_path_finished(e)
     a.path_retry_tick = game.tick + 30
   else
     a.path_fail = (a.path_fail or 0) + 1
-    a.direct = true -- 寻路失败：直线走，交给卡住检测和清障
+    a.direct = true
   end
 end
 
@@ -534,7 +511,6 @@ local function mining_ticks(c, target)
   return math.max(1, math.ceil((mp.mining_time or 1) / speed * 60))
 end
 
---- 完成一次挖掘：资源按原型产物入包并扣储量；树和石头用 mine_entity
 local function finish_mine(c, target)
   if not (target and target.valid) then return false end
   if target.type == "resource" then
@@ -553,13 +529,11 @@ local function finish_mine(c, target)
   return c.mine_entity(target, false)
 end
 
---- 行走一步。返回 "arrived" / "walking" / "failed"
 local function walk_step(a)
   local c = a.entity
   local p = c.position
   local tick = game.tick
 
-  -- 清理挡路的树石
   if a.obstacle then
     local ob = a.obstacle
     if not (ob.target and ob.target.valid) then
@@ -600,7 +574,6 @@ local function walk_step(a)
   elseif a.direct then
     target = a.goal
   else
-    -- 等待寻路结果（读档会丢弃旧寻路请求，超时 120 tick 立刻切直线兜底并触发卡住脱困，避免永久停在 WALKING）
     c.walking_state = { walking = false, direction = defines.direction.north }
     if a.path_req and tick - (a.path_req_tick or 0) > 120 then
       storage.path_requests[a.path_req] = nil
@@ -615,14 +588,12 @@ local function walk_step(a)
   local dx, dy = target.x - p.x, target.y - p.y
   c.walking_state = { walking = true, direction = util.walk_direction(dx, dy) }
 
-  -- 净推进检测：防止在障碍外沿来回折返抽搐（每 30 tick 位移 > 0.3 但 8 秒内离目标距离零缩小）
   local cur_d = util.dist(p, a.goal)
   if not a.best_d or cur_d < a.best_d - 0.5 then
     a.best_d = cur_d
     a.best_tick = tick
   end
 
-  -- 卡住检测：每 30 tick 比较位移或净推进停滞
   local st = a.stuck
   if tick - st.tick >= 30 then
     local moved = util.dist(p, st)
@@ -633,7 +604,6 @@ local function walk_step(a)
         st.count = math.max(st.count, 3)
       end
       st.count = st.count + 1
-      -- 1) 前方有树石就清掉
       local ahead = { x = p.x + (dx ~= 0 and dx / math.abs(dx) or 0), y = p.y + (dy ~= 0 and dy / math.abs(dy) or 0) }
       local blockers = c.surface.find_entities_filtered { position = ahead, radius = 2, type = NATURAL_TYPES, limit = 4 }
       local nb = nil
@@ -649,15 +619,13 @@ local function walk_step(a)
       elseif st.count == 2 then
         request_path(a)
       elseif st.count >= 4 then
-        if cfg().allow_unstuck_teleport then
+        if cfg().allow_unstuck_teleport and not a.companion then
           a.tp_count = (a.tp_count or 0) + 1
           a.total_tp = (a.total_tp or 0) + 1
           if a.tp_count > 4 then
             st.count = 0
             return "failed"
           end
-          -- 第 1 次脱困跳向下一个路点；第 2 次起跳向目标附近空位（突破密集阵列外墙）。
-          -- 若 goal_r >= 2.5（施工/采矿/补给），优先落在距目标 1.8..goal_r 的外侧空位，避免一脚踩进目标实体占地引发 far↔self_block 乒乓。
           local np = nil
           if a.tp_count == 1 and a.path and a.path[math.min(#a.path, (a.path_i or 1) + 1)] then
             local wp = a.path[math.min(#a.path, (a.path_i or 1) + 1)]
@@ -699,7 +667,6 @@ local function walk_step(a)
   return "walking"
 end
 
---- 让角色走到 pos 的 radius 范围内；首次调用设定目标，之后每 tick 推进
 local function go(a, t, pos, radius)
   if not t.walking or not a.goal then
     set_goal(a, pos, radius)
@@ -711,7 +678,6 @@ local function go(a, t, pos, radius)
 end
 
 ---------------------------------------------------------------------------
--- 战斗与逃跑
 ---------------------------------------------------------------------------
 
 local GUN_ORDER = { "submachine-gun", "pistol" }
@@ -724,11 +690,9 @@ local function rank_of(list, name)
   return 999
 end
 
---- 自动从主背包穿戴/升级武器、弹匣与护甲（旧件放回主背包，不丢东西）
 local function auto_equip(c)
   local main = c.get_main_inventory()
   if not main then return end
-  -- 1) 护甲
   local arm = c.get_inventory(defines.inventory.character_armor)
   if arm and #arm >= 1 then
     local cur = arm[1].valid_for_read and arm[1].name or nil
@@ -748,7 +712,6 @@ local function auto_equip(c)
       end
     end
   end
-  -- 2) 武器（第一格）
   local guns = c.get_inventory(defines.inventory.character_guns)
   if guns and #guns >= 1 then
     local cur = guns[1].valid_for_read and guns[1].name or nil
@@ -768,7 +731,6 @@ local function auto_equip(c)
       end
     end
   end
-  -- 3) 弹匣（补满或换更高级弹匣）
   local ammo = c.get_inventory(defines.inventory.character_ammo)
   if ammo and #ammo >= 1 then
     local cur = ammo[1].valid_for_read and ammo[1].name or nil
@@ -816,7 +778,6 @@ local function armed(c)
   return guns and ammo and not guns.is_empty() and not ammo.is_empty()
 end
 
---- 探测 Vulcanus 毁灭者（Factorio 2.0/2.1 中 LuaSegmentedUnit 需经 surf.get_segmented_units() 或 segment 实体反查）
 local function seg_head_pos(u)
   local ok_n, nodes = pcall(function() return u.get_body_nodes and u.get_body_nodes() or nil end)
   if ok_n and type(nodes) == "table" and nodes[1] then
@@ -834,7 +795,6 @@ end
 local function find_nearby_demolisher(surf, p, demo_r)
   local r2 = demo_r * demo_r
   local best, bd = nil, nil
-  -- 1) 标准 2.0/2.1 API：surf.get_segmented_units()
   local ok_su, su_list = pcall(function() return surf.get_segmented_units and surf.get_segmented_units() or nil end)
   if ok_su and type(su_list) == "table" then
     for _, u in pairs(su_list) do
@@ -856,7 +816,6 @@ local function find_nearby_demolisher(surf, p, demo_r)
     end
   end
   if best then return best end
-  -- 2) 回退：查找邻近 segment 实体并关联父 segmented_unit
   local oks, segs = pcall(function()
     return surf.find_entities_filtered { position = p, radius = demo_r, force = "enemy", type = "segment", limit = 4 }
   end)
@@ -875,7 +834,6 @@ local function find_nearby_demolisher(surf, p, demo_r)
     end
   end
   if best then return best end
-  -- 3) 兼容旧版或测试替身中的 type="segmented-unit"
   local okd, demos = pcall(function()
     return surf.find_entities_filtered {
       position = p, radius = demo_r, force = "enemy", type = "segmented-unit", limit = 1,
@@ -886,11 +844,9 @@ local function find_nearby_demolisher(surf, p, demo_r)
 end
 
 local function find_hostile_threat(c, p, ignore_egg_raft)
-  -- 1) 优先探测 Vulcanus 毁灭者（segmented-unit，射程与喷发范围可达 ~36 格）
   local demo_r = math.max(cfg().threat_radius or 18, 36)
   local demo = find_nearby_demolisher(c.surface, p, demo_r)
   if demo then return demo end
-  -- 2) 常规敌对威胁（含 Nauvis 虫族/虫塔、Gleba spider-unit 五足兽）；find_nearest_enemy 天然排除 neutral（如 fulgoran-ruin-attractor）
   local enemy = c.surface.find_nearest_enemy { position = p, max_distance = cfg().threat_radius, force = c.force }
   if enemy and enemy.valid and enemy.force.name ~= "neutral" and enemy.name ~= "fulgoran-ruin-attractor" then
     if ignore_egg_raft and (enemy.name == "gleba-spawner-small" or enemy.name == "gleba-spawner") then
@@ -922,7 +878,6 @@ local function combat_check(a)
     end
     a.combat_until = game.tick + 120
     local nearby = c.surface.count_entities_filtered { position = p, radius = cfg().threat_radius, force = "enemy", limit = 4 }
-    -- 毁灭者（segmented-unit / segment）、虫巢（unit-spawner）与重型五足兽（巨步者等 max_health >= 1000）一律立即撤离，不拿冲锋枪硬拼
     local heavy_sa = enemy.type == "segmented-unit" or enemy.type == "segment"
       or (enemy.type == "spider-unit" and (enemy.max_health or 0) >= 1000)
     local stand_and_fight = cfg().defend and armed(c) and ratio > math.max(cfg().flee_health, 0.50)
@@ -940,10 +895,8 @@ local function combat_check(a)
         local ent = job and job.entities and job.entities[a.task.idx]
         if ent then
           if util.dist(enemy.position, ent.pos) <= 32 or util.dist(p, ent.pos) <= 32 then
-            -- 敌人就在建造目标附近（32 格内）：累计目标撤退次数
             a.task.flee_tries = (a.task.flee_tries or 0) + 1
           else
-            -- 赶路途中撞见拦路虫巢：给一个越绕越宽（70~145 格）且往前越过虫巢的侧翼绕行点（左右交替），避免直线反复撞回同一个虫巢
             a.task.transit_flees = (a.task.transit_flees or 0) + 1
             local gx, gy = ent.pos.x - p.x, ent.pos.y - p.y
             local gl = math.sqrt(gx * gx + gy * gy)
@@ -969,7 +922,6 @@ local function combat_check(a)
       local dx, dy = p.x - ep.x, p.y - ep.y
       local len = math.sqrt(dx * dx + dy * dy)
       if len < 0.01 then dx, dy, len = 0, 1, 1 end
-      -- 撤退方向偏向基地 home（靠近己方炮塔），并落到可站立位置
       local vx, vy = dx / len, dy / len
       if a.home then
         local hx, hy = a.home.x - p.x, a.home.y - p.y
@@ -979,7 +931,6 @@ local function combat_check(a)
       local vl = math.sqrt(vx * vx + vy * vy)
       if vl < 0.01 then vx, vy, vl = 0, 1, 1 end
       local ux, uy = vx / vl, vy / vl
-      -- 优先选眼前 2~5 格真正可通行的撤退方向（避开湖岸/悬崖/围墙，绝不面朝湖水死顶着跑不掉）
       local surf = c.surface
       local function can_walk_dir(rx, ry)
         return surf.can_place_entity { name = "character", position = { x = p.x + rx * 2, y = p.y + ry * 2 } }
@@ -987,7 +938,6 @@ local function combat_check(a)
       end
       local angles = { 0, 0.7854, -0.7854, 1.5708, -1.5708, 2.3562, -2.3562, 3.1416 }
       local bx, by = ux, uy
-      -- 若刚才撤退卡过，把偏转顺序偏移，避免 15 tick 后又把方向重置回死角
       local shift = (a.flee_stuck or 0) % #angles
       for k = 0, #angles - 1 do
         local ang = angles[(k + shift) % #angles + 1]
@@ -1025,10 +975,8 @@ local function combat_check(a)
 end
 
 ---------------------------------------------------------------------------
--- 任务步骤：每个返回 "running" / "done" / "failed", 原因
 ---------------------------------------------------------------------------
 
---- 统一表面比对：支持 nil（任意）、整数 surface.index（builder.lua job.surface）、字符串 surface.name（defense/terrain）、以及 LuaSurface 对象
 local function same_surface(c, s)
   if s == nil then return true end
   local tp = type(s)
@@ -1038,6 +986,9 @@ local function same_surface(c, s)
 end
 
 local steps = {}
+local materials = require("modules.materials")
+function steps.mate_delivery(a,t) return materials.deliver(a,t,go) end
+function steps.mate_pickup(a, t) return materials.step(a,t,go) end
 
 steps["goto"] = function(a, t)
   local r = go(a, t, util.pos(t.position), t.radius or 1.5)
@@ -1089,7 +1040,6 @@ function steps.follow(a, t)
   return "running"
 end
 
---- 挖掘：资源 / 树 / 石，count 次
 local function do_mining(a, t, target)
   local c = a.entity
   local reach = target.type == "resource" and c.resource_reach_distance or c.reach_distance
@@ -1291,7 +1241,6 @@ function steps.clear_area(a, t)
   return "running"
 end
 
---- 从附近箱子补给物品（人类箱子也可取，但从不往里乱放）
 local function find_container_with(c, item, center, radius)
   local best, best_d = nil, nil
   for _, e in pairs(c.surface.find_entities_filtered { position = center, radius = radius, force = c.force, type = CONTAINER_TYPES }) do
@@ -1304,7 +1253,6 @@ local function find_container_with(c, item, center, radius)
   return best
 end
 
---- 先在附近 supply_radius 里找，找不到再到 supply_far_radius（至少 1200 格）里找
 local function find_supply(c, item, center)
   local far = math.max(cfg().supply_far_radius or 1200, 1200)
   return find_container_with(c, item, center, cfg().supply_radius)
@@ -1313,7 +1261,6 @@ end
 
 local JUNK_ITEMS = { "wood", "stone", "coal", "iron-ore", "copper-ore" }
 
---- 背包快满时，把砍树/挖石攒下的非需求杂物放进身边的 AI 箱子（绝不往人类箱子里放）
 local function dump_junk_into(c, chest, keep)
   if not (chest and chest.valid and B.is_ai_built(chest)) then return 0 end
   local inv = chest.get_inventory(defines.inventory.chest)
@@ -1334,7 +1281,6 @@ local function dump_junk_into(c, chest, keep)
   return dumped
 end
 
---- 这个任务还缺、而且箱子里能找到的物品：{物品 = 目标总件数}
 local function job_shortfall(c, job)
   local want = {}
   for item, n in pairs(B.pending_needs(job)) do
@@ -1391,7 +1337,6 @@ function steps.supply(a, t)
       t.moved_total = t.moved_total + moved
     end
     if moved < take then
-      -- 背包已满：如果这趟已经拿到部分材料就先回去建，建完腾出格子后再跑下一趟
       if t.moved_total > 0 then
         auto_equip(c)
         return "done"
@@ -1509,7 +1454,6 @@ function steps.put(a, t)
     return "done"
   end
 
-  -- 多目标投放：按位置清单或半径内同类建筑逐个投放（支持 fill_to 均匀喂矿/喂红瓶）
   if not has_any_put_item(c, t.items) then return "done" end
   t.done_keys = t.done_keys or {}
   if not (t.target and t.target.valid) then
@@ -1569,7 +1513,6 @@ end
 
 local COLLECT_TYPES = { "furnace", "assembling-machine", "container", "logistic-container", "mining-drill" }
 
---- 从周围熔炉/组装机/热矿机/箱子收集成品或燃料（如从热矿机煤圈掏煤时留 keep_min 块防熄火）
 function steps.collect(a, t)
   local c = a.entity
   local main = c.get_main_inventory()
@@ -1678,7 +1621,6 @@ local function credit_puppet_craft(c, recipe_name, crafts)
     end
   end
   if not next(produced) then return end
-  -- 独立角色（无 LuaPlayer）手搓不会触发引擎自带的 craft-item 科技触发器；这里按真实搓出的产物与前置补齐等价判定
   for _, tech in pairs(c.force.technologies) do
     if tech.enabled and not tech.researched then
       local tr = util.try_get(tech.prototype, "research_trigger")
@@ -1723,8 +1665,6 @@ function steps.craft(a, t)
     credit_puppet_craft(c, t.recipe, t.started_count or t.count or 1)
     return "done"
   end
-  -- 背包满了游戏会暂停手搓：10 秒没空位就取消手搓、报失败，免得整个队列（含存箱子腾地方的任务）卡死
-  -- （2026-11-27 实机第 5 局：石头/铜板塞满背包，角色卡在 CRAFTING 几十分钟，所有施工停摆）
   local main = c.get_main_inventory()
   if main and main.count_empty_stacks() == 0 then
     t.full_since = t.full_since or game.tick
@@ -1805,8 +1745,6 @@ function steps.refuel(a, t)
   return "running"
 end
 
---- 维修受损建筑：支持两种模式——① 半径模式（t.position + t.radius）；② 全厂多点清单模式（t.targets = {{x, y, name}...}）。
---- 背包里没有维修包时自动去材料箱取或手搓。
 function steps.repair(a, t)
   local c = a.entity
   if not same_surface(c, t.surface) then return "failed", "surface_mismatch" end
@@ -1833,7 +1771,6 @@ function steps.repair(a, t)
   if not (t.target and t.target.valid and t.target.health < t.target.max_health) then
     t.target = nil
     if t.targets then
-      -- 多点清单：挑离自己最近的受损目标
       while not t.target do
         local best, bd = nil, nil
         for _, i in ipairs(util.sorted_keys(t.targets)) do
@@ -1897,7 +1834,6 @@ function A.enqueue_repair(id, targets, surface, claim_job_id)
   return A.enqueue(id, { kind = "repair", targets = targets, surface = surface, claim_job_id = claim_job_id })
 end
 
---- 贴脸拆除 AI 建筑（character 模式无作弊替换传送带/分流器，拆下的建筑回角色背包）
 function steps.mine_ai(a, t)
   local c = a.entity
   if not same_surface(c, t.surface) then return "failed", "surface_mismatch" end
@@ -1950,7 +1886,6 @@ function steps.mine_ai(a, t)
   return "running"
 end
 
---- 贴脸建造（character 模式任务）
 function steps.build(a, t)
   local job = B.get_job(t.job)
   if not job or job.state ~= "running" then return "done" end
@@ -1967,7 +1902,6 @@ function steps.build(a, t)
     if state == "done" then B.character_finished(job) end
     return state, reason
   end
-  -- 先清理当前目标脚下的树石
   if t.clear and #t.clear > 0 then
     local target = t.clear[#t.clear]
     if not target.valid then
@@ -1978,7 +1912,6 @@ function steps.build(a, t)
     if r == "mined" or r == "failed" then t.clear[#t.clear] = nil end
     return "running"
   end
-  -- 同一目标实体跨 far/self_block/away 累计脱困传送超过上限：跳过该格记为 conflict，绝不无限振荡
   if t.idx and t.idx_tp0 and ((a.total_tp or 0) - t.idx_tp0) >= 4 then
     local stuck_ent = job.entities[t.idx]
     if stuck_ent and stuck_ent.status == "pending" then
@@ -1992,7 +1925,6 @@ function steps.build(a, t)
     clear_walk(a)
     return "running"
   end
-  -- 同一目标实体多次触发撤退（紧邻虫巢/敌群）：仅将该格及 24 格内确实有敌人守卫的 pending 实体记为 enemy_blocked，绝不误伤安全区
   if t.idx and (t.flee_tries or 0) >= 3 then
     local stuck_ent = job.entities[t.idx]
     if stuck_ent then
@@ -2018,7 +1950,6 @@ function steps.build(a, t)
     clear_walk(a)
     return "running"
   end
-  -- 赶路两侧绕行仍多次撞虫巢（整条走廊被虫巢封死）：跳过目标及 24 格同簇 pending 实体，绝不无限死循环
   if t.idx and (t.transit_flees or 0) >= 12 then
     local stuck_ent = job.entities[t.idx]
     if stuck_ent then
@@ -2072,7 +2003,6 @@ function steps.build(a, t)
   if res == "placed" then
     t.idx = nil
     t.cooldown = game.tick + cfg().char_build_interval
-    -- 放完建筑腾出了背包格子，允许之前因背包装满暂停补给的物品再次补给；同时清掉 last_supply 避免用完本趟材料后误判补给失败
     t.no_supply_full = nil
     t.last_supply = nil
   elseif res == "exists" or res == "conflict" then
@@ -2086,9 +2016,6 @@ function steps.build(a, t)
   elseif res == "clear" then
     t.clear = info
   elseif res == "self_block" then
-    -- 自己站在建筑占地里：优先挑“既在占地外侧、又仍在 build_distance 建造半径内”的空位，
-    -- 防止跳出密集阵列外墙（> build_distance）导致 far ↔ self_block 无限乒乓；
-    -- 建造半径内彻底无空位时（被四周建筑封死的单格孤岛），直接跳出并记为 self_trapped 跳过。
     t.sb_tries = (t.sb_tries or 0) + 1
     local box = util.entity_box(prototypes.entity[ent.name], ent.pos, ent.dir)
     local pad_box = util.box_expand(box, 0.5)
@@ -2129,11 +2056,10 @@ function steps.build(a, t)
       end
     end
     if pick_in_reach then
-      if t.sb_tries >= 3 and cfg().allow_unstuck_teleport then
+      if t.sb_tries >= 3 and cfg().allow_unstuck_teleport and not a.companion then
         c.teleport(pick_in_reach)
         a.total_tp = (a.total_tp or 0) + 1
         t.away = nil
-        -- 不清零 t.sb_tries：若传送后仍然 self_block，下一次直接记 conflict 绝不死循环
       elseif t.sb_tries >= 5 then
         B.mark_conflict(job, ent, { reason = "self_trapped" })
         t.idx = nil
@@ -2142,7 +2068,7 @@ function steps.build(a, t)
         t.away = pick_in_reach
       end
     else
-      if pick_escape and cfg().allow_unstuck_teleport then
+      if pick_escape and cfg().allow_unstuck_teleport and not a.companion then
         c.teleport(pick_escape)
         a.total_tp = (a.total_tp or 0) + 1
       end
@@ -2160,7 +2086,6 @@ function steps.build(a, t)
       t.idx = nil
     end
   elseif res == "missing_opt" then
-    -- 炮塔弹匣或机器插件：先尝试去材料箱取一次；箱子里没有或取完后仍不够则跳过附带物资照常放置建筑
     local item = info.item
     t.opt_no_supply = t.opt_no_supply or {}
     if not ent.opt_tried and not t.opt_no_supply[item] and cfg().auto_supply then
@@ -2178,7 +2103,6 @@ function steps.build(a, t)
     return "running"
   elseif res == "missing" then
     local item, count = info.item, info.count
-    -- 检查上一趟针对该物品的补给是否完全没拿到（背包彻底满或箱子空），避免死循环
     t.no_supply = t.no_supply or {}
     t.no_supply_full = t.no_supply_full or {}
     if t.last_supply and t.last_supply.item == item then
@@ -2191,8 +2115,7 @@ function steps.build(a, t)
       end
       t.last_supply = nil
     end
-    -- 1) 优先从材料箱取（支持大计划分多趟取料，不设一次性封锁）
-    if cfg().auto_supply and not t.no_supply[item] and not t.no_supply_full[item] then
+    if not job.teammate and cfg().auto_supply and not t.no_supply[item] and not t.no_supply_full[item] then
       if find_supply(c, item, c.position) then
         local want = job_shortfall(c, job)
         want[item] = math.max(want[item] or 0, count, B.pending_need(job, item))
@@ -2203,9 +2126,8 @@ function steps.build(a, t)
         t.no_supply[item] = true
       end
     end
-    -- 2) 箱子里没有时尝试手搓
     t.crafted = t.crafted or {}
-    if cfg().auto_craft and not t.crafted[item] and prototypes.recipe[item] then
+    if not job.teammate and cfg().auto_craft and not t.crafted[item] and prototypes.recipe[item] then
       t.crafted[item] = true
       local need = B.pending_need(job, item) - c.get_item_count(item)
       local ok, n = pcall(function() return c.get_craftable_count(item) end)
@@ -2214,16 +2136,12 @@ function steps.build(a, t)
         return "running"
       end
     end
-    -- 3) 记为缺料，继续放别的
     B.mark_missing(job, t.idx, item, count)
     t.idx = nil
   end
   return "running"
 end
 
---- 改地形（character 模式，支持全星球与 Aquilo 二阶段 ice-platform → concrete）：
----   Pass 1: t.cliffs (cliff-explosives) + t.tiles (t.tile_item，默认 landfill，支持 foundation / ice-platform / artificial-*-soil)
----   Pass 2: t.overlay_tiles (t.overlay_item，如 Aquilo concrete / refined-concrete；Pass 1 铺完的格子自动追加进 Pass 2)
 local TERRA_ITEM = { tile = "landfill", cliff = "cliff-explosives" }
 
 local function tile_can_place_item(surf, x, y, item_name)
@@ -2260,7 +2178,6 @@ end
 
 local function terra_next(t, c)
   local best, bk, bd = nil, nil, nil
-  -- Pass 1（悬崖 + 基础填海/冰台）全部完成后再做 Pass 2（Aquilo 混凝土覆盖）
   for _, k in ipairs({ "cliffs", "tiles" }) do
     local tbl = t[k]
     if tbl then
@@ -2305,7 +2222,6 @@ function steps.terraform(a, t)
   local tile_item = is_overlay and (t.overlay_item or "concrete") or (t.tile_item or TERRA_ITEM.tile)
   local item = is_cliff and TERRA_ITEM.cliff or tile_item
   local res_tile = nil
-  -- 已经不用做了（别人填了 / 悬崖已经没了 / 地块不再满足铺设条件）
   if is_cliff then
     if not surf.find_entities_filtered { type = "cliff", position = target, radius = 0.6, limit = 1 }[1] then
       t[t.kind_cur][t.cur] = nil; t.cur = nil; return "running"
@@ -2349,7 +2265,6 @@ function steps.terraform(a, t)
       force = c.force, speed = 0.3 }
   else
     surf.set_tiles({ { name = res_tile, position = { p[1], p[2] } } }, true, true, true, true)
-    -- Aquilo 二阶段：Pass 1 铺完 ice-platform 后自动追加进 Pass 2 盖 concrete
     if not is_overlay and t.overlay_item then
       t.overlay_tiles[#t.overlay_tiles + 1] = { p[1], p[2] }
     end
@@ -2364,7 +2279,6 @@ function steps.terraform(a, t)
   return "running"
 end
 
---- 排改地形任务；已经有没做完的 terraform 任务就换成新的清单（指挥官每次执行计划都会重新下单）
 function A.enqueue_terraform(id, tiles, cliffs, tile_item, overlay_item, overlay_tiles, surface, claim_job_id, request_id)
   local a = get(id)
   local ov = overlay_tiles or {}
@@ -2426,9 +2340,6 @@ local function turret_accepts_ammo(tur, item_name)
   return true
 end
 
---- 补弹（character 模式，支持 gun / rocket / railgun / artillery-turret 多弹种）：
---- t.item 默认弹药，t.targets = {{x, y, 要几件, 弹药名, 是否换弹}...}。
---- 挑最近的炮塔走过去塞弹药（upgrade=true 时先把旧低级弹匣收回背包），自动跳过电/火炮塔或类别不匹配的弹药。
 function steps.rearm(a, t)
   local c = a.entity
   if not same_surface(c, t.surface) then return "failed", "surface_mismatch" end
@@ -2452,7 +2363,6 @@ function steps.rearm(a, t)
   if not tur then t.targets[t.cur] = nil; t.cur = nil; return "running" end
   local item = p[4] or t.item
   if not item or not turret_accepts_ammo(tur, item) then
-    -- 弹药类别不匹配（如给火箭/磁轨/重炮传了普通弹匣）：跳过不死循环
     t.targets[t.cur] = nil
     t.cur = nil
     return "running"
@@ -2474,7 +2384,6 @@ function steps.rearm(a, t)
       return "running"
     end
     if not t.no_supply_full[item] then t.no_supply[item] = true end
-    -- 这种弹匣哪里都没有或背包已满：这座跳过，接着补别的
     Q.push("agent_missing", { agent = a.id, items = { [item] = left } }, { key = "ammo:" .. a.id .. item, cooldown = 3600 })
     t.targets[t.cur] = nil
     t.cur = nil
@@ -2488,7 +2397,6 @@ function steps.rearm(a, t)
     return "running"
   end
   stop_motion(a)
-  -- 换高级弹匣时先把旧弹匣收回角色背包（按实际转入数扣减，支持 artillery_turret_ammo 与多槽弹仓）
   if p[5] then
     local inv = tur.get_inventory(turret_ammo_inv_id(tur))
     if inv and not inv.is_empty() then
@@ -2529,7 +2437,6 @@ function A.enqueue_rearm(id, item, targets, surface, claim_job_id)
 end
 
 ---------------------------------------------------------------------------
--- 主循环
 ---------------------------------------------------------------------------
 
 local function start_next(a)
@@ -2538,10 +2445,10 @@ local function start_next(a)
 end
 
 local function idle_behaviour(a)
+  if a.companion then return end
   if a.active == false then return end
   local c = a.entity
   if game.tick % 300 ~= 0 then return end
-  -- 缺料暂停的任务：背包里已经有了就自动恢复
   for _, job in ipairs(B.blocked_jobs_for_agent(a.id)) do
     if same_surface(c, job.surface) then
       local ok = true
@@ -2553,7 +2460,6 @@ local function idle_behaviour(a)
         if aid and task then A.enqueue(aid, task) end
         return
       end
-      -- 箱子里有缺的料：去拿（每个任务 60 秒试一次），拿回来下一轮就恢复
       if cfg().auto_supply and (job.supply_tick or 0) + 3600 <= game.tick then
         B.touch_supply_tick(job, game.tick)
         local want = {}
@@ -2626,14 +2532,13 @@ local function agent_tick(a)
   if a.state == "COMBAT" then return end
   if a.state == "FLEEING" then
     local p = c.position
-    -- 撤退卡死检测：被湖岸/悬崖/围墙挡住 0.5 秒原地不动就转向绕开，连卡 4 次直接脱困传送到安全点
     if not a.flee_check_tick then
       a.flee_last_pos = { x = p.x, y = p.y }
       a.flee_check_tick = game.tick + 30
     elseif game.tick >= a.flee_check_tick then
       if a.flee_last_pos and util.dist(p, a.flee_last_pos) < 0.6 then
         a.flee_stuck = (a.flee_stuck or 0) + 1
-        if a.flee_stuck >= 4 and cfg().allow_unstuck_teleport then
+        if a.flee_stuck >= 4 and cfg().allow_unstuck_teleport and not a.companion then
           local esc = c.surface.find_non_colliding_position("character", a.flee_to or a.home or p, 24, 0.5)
           if esc then
             c.teleport(esc)
@@ -2642,7 +2547,6 @@ local function agent_tick(a)
           end
           a.flee_stuck = 0
         else
-          -- 立刻切到一个眼前可走的逃生方向
           local dx, dy = (a.flee_to and a.flee_to.x or p.x) - p.x, (a.flee_to and a.flee_to.y or p.y + 1) - p.y
           local dl = math.sqrt(dx * dx + dy * dy)
           if dl < 0.01 then dx, dy, dl = 0, 1, 1 end
@@ -2696,9 +2600,12 @@ local function agent_tick(a)
     stop_motion(a)
     clear_walk(a)
     a.mining = nil
+    if res == "failed" and t.mate then
+      if not ok then log("[Engineer] " .. tostring(why)) end
+      a.mate_error = ok and (why or "task failed") or "task failed"
+    end
     local retrying_build = false
     if res == "failed" and t.kind == "build" then
-      -- 施工步骤出错不丢任务：放回队尾重试（最多 3 次）；超过 3 次明确置 failed 避免任务永远停在 running
       local job = B.get_job(t.job)
       t.fails = (t.fails or 0) + 1
       if job and job.state == "running" then
@@ -2753,7 +2660,6 @@ function A.tick()
 end
 
 ---------------------------------------------------------------------------
--- 状态与外部命令
 ---------------------------------------------------------------------------
 
 function A.status(id)
@@ -2793,7 +2699,7 @@ function A.status(id)
       local main = c.get_main_inventory()
       return main and main.count_empty_stacks() or nil
     end)
-    if ok_es and es ~= nil then s.empty_slots = es end   -- 背包空格：0 时清障/挖矿/手搓全会卡住
+    if ok_es and es ~= nil then s.empty_slots = es end
     local ok_arm, is_arm = pcall(armed, c)
     s.armed = ok_arm and is_arm or false
   end
@@ -2812,7 +2718,6 @@ function A.list(args)
   return out
 end
 
---- 更新玩家为已有虚拟工程师指派的职能 / 任务描述 / 区域 / 启停状态（绝不隐式新建角色）
 function A.assign(args)
   args = args or {}
   local id = non_empty(args.id) or non_empty(args.agent) or non_empty(args.agent_id) or "main"
@@ -2820,7 +2725,7 @@ function A.assign(args)
   local req_surf = non_empty(args.surface)
   local cur_surf = (a.entity and a.entity.valid and a.entity.surface.name) or a.surface
   if req_surf and cur_surf and cur_surf ~= req_surf then
-    error("AI 工程师 " .. tostring(id) .. " 位于地表 " .. tostring(cur_surf) .. "，与请求地表 " .. tostring(req_surf) .. " 不匹配")
+    error("Engineer " .. tostring(id) .. " is on surface " .. tostring(cur_surf) .. " while " .. tostring(req_surf) .. " was requested.")
   end
   if apply_assignment_fields(a, args) then
     draw_tag(a)
@@ -2829,19 +2734,17 @@ function A.assign(args)
   return A.status(id)
 end
 
---- 原子抢占防重派任务锁：同一 job_id 同一时刻只能被一名存活且空闲的工程师持有
 function A.claim(args)
   args = args or {}
   local id = non_empty(args.id) or non_empty(args.agent) or non_empty(args.agent_id)
-  if not id then error("agent_claim 缺少工程师 id") end
+  if not id then error("agent_claim requires an engineer ID") end
   local raw_job = args.job_id
   if raw_job == nil then raw_job = args.job end
   local job_key = non_empty(raw_job)
-  if not job_key then error("agent_claim 缺少 job_id") end
+  if not job_key then error("agent_claim requires job_id") end
   local a = get(id)
   local claims = claims_table()
 
-  -- 清理已阵亡或已被移除角色的陈旧锁，避免任务永久死锁
   local owner_id = claims[job_key]
   if owner_id ~= nil then
     local owner = storage.agents[owner_id]
@@ -2883,14 +2786,13 @@ function A.claim(args)
   return { claimed = true, id = id, job_id = job_key, tick = game.tick }
 end
 
---- 释放工程师持有的任务锁（支持按 id、按 job_id、或两者同时校验）
 function A.release(args)
   args = args or {}
   local id = non_empty(args.id) or non_empty(args.agent) or non_empty(args.agent_id)
   local raw_job = args.job_id
   if raw_job == nil then raw_job = args.job end
   local job_key = non_empty(raw_job)
-  if not id and not job_key then error("agent_release 必须提供 id 或 job_id") end
+  if not id and not job_key then error("agent_release requires id or job_id") end
   local claims = claims_table()
 
   if id and job_key then
@@ -2933,7 +2835,6 @@ function A.release(args)
   end
 end
 
---- 查询当前有效任务锁映射 { job_id = agent_id }
 function A.claims()
   local claims = claims_table()
   local out = {}
@@ -2953,22 +2854,21 @@ function A.claims()
   return out
 end
 
---- 安全解散并移除玩家指定的 AI 工程师角色（释放锁、取消孤儿施工任务、清寻路与标签、销毁实体）
 function A.remove(args)
   args = args or {}
   local id = non_empty(args.id) or non_empty(args.agent) or non_empty(args.agent_id)
-  if not id then error("agent_remove 缺少工程师 id") end
+  if not id then error("agent_remove requires an engineer ID") end
   local a = storage.agents[id]
   if not a then
     if args.ignore_missing then
       return { removed = false, existed = false, id = id }
     end
-    error("AI 工程师不存在: " .. tostring(id))
+    error("Engineer " .. tostring(id))
   end
   local req_surf = non_empty(args.surface)
   local cur_surf = (a.entity and a.entity.valid and a.entity.surface.name) or a.surface
   if req_surf and cur_surf and cur_surf ~= req_surf then
-    error("AI 工程师 " .. tostring(id) .. " 位于地表 " .. tostring(cur_surf) .. "，与请求地表 " .. tostring(req_surf) .. " 不匹配")
+    error("Engineer " .. tostring(id) .. " is on surface " .. tostring(cur_surf) .. " while " .. tostring(req_surf) .. " was requested.")
   end
   local prev_job = release_agent_claim(a)
   local cancelled_jobs = cancel_agent_jobs(id)
@@ -3069,7 +2969,7 @@ function A.command(args)
   end
   if action == "set_home" then
     if not p.position and not (a.entity and a.entity.valid) then
-      error("AI 工程师当前已阵亡，需显式传入 position")
+      error("Engineer unavailable. Provide a position.")
     end
     a.home = util.pos(p.position or a.entity.position)
     return { home = a.home }
@@ -3081,8 +2981,8 @@ function A.command(args)
     return { name = a.name }
   end
   if action == "give" or action == "teleport" then
-    if not cfg().allow_cheats then error("作弊类动作已关闭（config.allow_cheats=false）") end
-    if not (a.entity and a.entity.valid) then error("AI 工程师当前已阵亡，无法执行 " .. action) end
+    if not cfg().allow_cheats then error("Cheat actions disabled") end
+    if not (a.entity and a.entity.valid) then error("Engineer unavailable for " .. action) end
     if action == "give" then
       for _, name in ipairs(util.sorted_keys(p.items or {})) do
         a.entity.insert { name = name, count = p.items[name] }
@@ -3109,7 +3009,6 @@ function A.command(args)
     local task = {}
     for k, v in pairs(p) do task[k] = v end
     task.kind = action
-    -- craft 接受 item 作为 recipe 的别名（大模型常写 {item=..., count=...}）
     if action == "craft" and task.recipe == nil and type(task.item) == "string" then task.recipe = task.item end
     if action == "mine_ai" and task.surface == nil then
       task.surface = (a.entity and a.entity.valid and a.entity.surface.index) or a.surface
@@ -3118,7 +3017,7 @@ function A.command(args)
     local n = A.enqueue(id, task, false)
     return { queued = action, queue = n }
   end
-  error("未知动作 " .. tostring(action))
+  error("Unknown action " .. tostring(action))
 end
 
 return A

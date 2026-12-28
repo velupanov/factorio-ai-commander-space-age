@@ -52,6 +52,8 @@ class Tunnel:
 
 def chat(text):
     # Prevent rich-text links and never split a UTF-8 character.
+    if re.search(r"[\u3400-\u9fff\uf900-\ufaff\U00020000-\U0002fa1f]", text):
+        return "I couldn't format an English reply. Please ask again."
     return text.replace("[", "(").replace("]", ")").encode()[:980].decode(errors="ignore")
 
 

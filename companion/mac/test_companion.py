@@ -144,7 +144,7 @@ class PrivacyTests(unittest.TestCase):
         self.assertIn("Research required", reply)
 
     def test_message_safe_for_lua(self):
-        output = commander.chat("[gps=1,2]" + "工" * 600)
+        output = commander.chat("[gps=1,2]" + "⚙" * 600)
         self.assertNotIn("[", output)
         self.assertLessEqual(len(output.encode()), 980)
 

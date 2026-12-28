@@ -18,6 +18,17 @@ with tempfile.TemporaryDirectory(dir=root / "dist") as temp:
     sandbox = Path(temp)
     mod = sandbox / "mods" / ("factorio_ai_bridge_" + version)
     shutil.copytree(source, mod)
+    if "--base-only" in sys.argv:
+        (mod.parent / "mod-list.json").write_text(
+            json.dumps(
+                {
+                    "mods": [
+                        {"name": name, "enabled": False}
+                        for name in ("space-age", "quality", "elevated-rails")
+                    ]
+                }
+            )
+        )
     sp = mod / "modules/single_player.lua"
     # The Lua global 'game' only becomes available when the game starts.
     harness = (
@@ -29,6 +40,14 @@ with tempfile.TemporaryDirectory(dir=root / "dist") as temp:
         specs = solver("plan_block", {"kind": kind, "count": 4, "layout": True})["entities"]
         harness = harness.replace("@@" + kind + "@@", json.dumps(specs))
     sp.write_text(harness)
+    # Give the real follow pathfinder a moving test player on the headless map.
+    controller = mod / "modules/agent_controller.lua"
+    controller.write_text(
+        controller.read_text().replace(
+            "local pl = game.get_player(t.player)",
+            "local pl = storage.test_leader or game.get_player(t.player)",
+        )
+    )
     control = mod / "control.lua"
     control.write_text(
         control.read_text().replace("init_storage(true) end)", "init_storage(true); companion.smoke() end)")
@@ -60,4 +79,24 @@ with tempfile.TemporaryDirectory(dir=root / "dist") as temp:
     )
     if run.returncode or "COMMANDER_SMOKE_OK" not in run.stdout:
         raise SystemExit((run.stdout + run.stderr)[-1800:])
+    if "--base-only" in sys.argv:
+        assert "Loading mod space-age" not in run.stdout
     print("COMMANDER_SMOKE_OK")
+    run = subprocess.run(
+        [
+            *run.args[:-2],
+            "--benchmark",
+            "/fixture/test.zip",
+            "--benchmark-ticks",
+            "1800",
+            "--benchmark-runs",
+            "1",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=140,
+        check=False,
+    )
+    if run.returncode or "TEAMMATE_LINE_OK" not in run.stdout:
+        raise SystemExit((run.stdout + run.stderr)[-2300:])
+    print("TEAMMATE_LINE_OK")

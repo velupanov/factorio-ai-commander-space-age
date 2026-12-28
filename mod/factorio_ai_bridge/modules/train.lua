@@ -1,5 +1,3 @@
--- 火车控制与状态查询（Factorio 2.1 LuaSchedule / LuaTrain API）。
--- 本模块不保存跨 tick 的可变状态（联机安全）。
 
 local util = require("modules.util")
 
@@ -105,7 +103,6 @@ local function train_interrupts_count(tr)
   return 0
 end
 
---- 配置已建成列车的时刻表、2.1 中断规则、分组、起始燃料与自动模式。
 --- args: { pos={x,y}, records={ {station=..., wait_conditions=...}, ... },
 ---         interrupts={ {name=..., conditions={...}, targets={...}}, ... },
 ---         clear_interrupts=false, group=...,
@@ -121,11 +118,11 @@ function T.setup_train(args)
   }
   local loco = locos[1]
   if not loco or not loco.valid then
-    return { ok = false, reason = "未找到机车 @" .. pos.x .. "," .. pos.y }
+    return { ok = false, reason = "Missing locomotive @" .. pos.x .. "," .. pos.y }
   end
   local tr = loco.train
   if not tr or not tr.valid then
-    return { ok = false, reason = "机车未编组为列车" }
+    return { ok = false, reason = "Locomotive has no train" }
   end
   local fueled = 0
   local fuel_requested = 0
@@ -205,7 +202,7 @@ function T.setup_train(args)
       if not ok_clr then interrupts_error = tostring(err_clr) end
     else
       interrupts_ok = false
-      interrupts_error = "无法获取列车时刻表"
+      interrupts_error = "Schedule unavailable"
     end
   end
   if type(args.interrupts) == "table" and #args.interrupts > 0 then
@@ -232,7 +229,7 @@ function T.setup_train(args)
         if interrupts_ok then interrupts_error = nil end
       end
     else
-      interrupts_error = "无法获取列车时刻表"
+      interrupts_error = "Schedule unavailable"
     end
   end
   local station_limits_set = nil
@@ -275,7 +272,6 @@ function T.setup_train(args)
   }
 end
 
---- 查询地表上全部列车与车站状态。
 function T.trains_status(args)
   args = args or {}
   local surf = util.surface(args.surface)
@@ -328,7 +324,6 @@ function T.trains_status(args)
   return { trains = trains, stops = stops }
 end
 
---- 按站名聚合全地表铁路网车站（[L] ... / [U] ... / [Refuel] 等）、动态限车、在途/停靠列车与低燃料告警。
 --- args: { surface=..., force=..., low_fuel_threshold=20 }
 function T.rail_network_summary(args)
   args = args or {}

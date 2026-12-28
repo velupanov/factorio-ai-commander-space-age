@@ -100,6 +100,7 @@ def package(directory=PRIVATE):
     with TemporaryDirectory() as tmp:
         plugin = Path(tmp) / (folder + ".zip")
         with zipfile.ZipFile(plugin, "w", zipfile.ZIP_DEFLATED) as z:
+            z.write(ROOT / "LICENSE", folder + "/LICENSE.txt")
             for path in sorted(mod.rglob("*")):
                 if path.suffix in (".lua", ".cfg", ".json") and path.is_file():
                     z.write(path, folder + "/" + path.relative_to(mod).as_posix())

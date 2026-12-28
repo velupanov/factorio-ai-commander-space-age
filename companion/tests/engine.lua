@@ -1,104 +1,389 @@
 -- Only injected into a temporary copy by smoke_engine.py. Simulate the missing
 -- local desktop player/socket while using real Factorio, real handlers and JSON.
 local B, api = require("modules.builder"), helpers
+local A = require("modules.agent_controller")
 local desktop, callbacks, wire, receiver = {}, {}, nil, nil
-local commands = {add_command = function(name, _, cb) callbacks[name] = cb end}
-local script = {on_event = function(_, cb) receiver = cb end}
-local game = {is_multiplayer=function() return desktop.multiplayer end,
-              get_player=function() return desktop end, tick=100}
-local helpers = {table_to_json=api.table_to_json, json_to_table=api.json_to_table,
-  send_udp=function(_, payload, _) wire = payload end}
+local commands = {
+  add_command = function(name, _, cb)
+    callbacks[name] = cb
+  end,
+}
+local events = {}
+local real_script = script
+local script = {
+  on_event = function(ev, cb)
+    events[ev] = cb
+    if ev == defines.events.on_udp_packet_received then
+      receiver = cb
+    end
+  end,
+}
+local game = {
+  is_multiplayer = function()
+    return desktop.multiplayer
+  end,
+  get_player = function()
+    return desktop
+  end,
+  tick = 100,
+}
+local helpers = {
+  table_to_json = api.table_to_json,
+  json_to_table = api.json_to_table,
+  send_udp = function(_, payload, _)
+    wire = payload
+  end,
+}
+
+-- Factorio headless has no player GUI. Test callbacks and focus with widget doubles.
+local function widget(spec, parent)
+  local node = { valid = true, name = spec.name, style = {}, tags = spec.tags, text = spec.text, children = {} }
+  node.add = function(opts)
+    local child = widget(opts, node)
+    if opts.name then
+      node[opts.name] = child
+    end
+    node.children[#node.children + 1] = child
+    return child
+  end
+  node.clear = function()
+    node.children = {}
+  end
+  node.destroy = function()
+    parent[node.name] = nil
+    node.valid = false
+  end
+  node.focus = function()
+    node.focused = true
+  end
+  node.force_auto_center = function() end
+  node.scroll_to_bottom = function()
+    node.scrolled = true
+  end
+  return node
+end
+local function click(el, kind)
+  local name = kind or defines.events.on_gui_click
+  events[name]({ element = el, name = name, player_index = 1 })
+end
 
 -- INSERT_MODULE
 
 function M.smoke()
   local s = _G.game.surfaces[1]
-  desktop.index, desktop.name, desktop.position = 1, "Alice", {x=0,y=0}
+  desktop.index, desktop.name, desktop.position = 1, "Alice", { x = 0, y = 0 }
   desktop.surface, desktop.force = s, _G.game.forces.player
-  desktop.print = function(msg) log(msg) end
-  desktop.get_item_count = function() return 0 end
-  s.request_to_generate_chunks({0,0},2)
+  desktop.print = function(msg)
+    log(msg)
+  end
+  desktop.gui = { top = widget({}), screen = widget({}) }
+  desktop.display_resolution, desktop.display_scale = { width = 1440, height = 900 }, 1
+  desktop.get_item_count = function()
+    return 0
+  end
+  s.request_to_generate_chunks({ 0, 0 }, 2)
   s.force_generate_chunk_requests()
-  local function cmd(name, value) callbacks["fai-"..name]({player_index=1,parameter=value}) end
+  local function cmd(name, value)
+    callbacks["fai-" .. name]({ player_index = 1, parameter = value })
+  end
   local index, session = 0, nil
-  local function send(name,args,repeat_id)
-    if not repeat_id then index=index+1 end
-    local id = ("%08x"):format(index)..string.rep("f",24)
-    wire=nil
-    local payload="FC1 "..id.." 1\n"..api.table_to_json({cmd=name,args=args or {},session=session})
-    receiver({payload=payload,source_port=45678,player_index=1})
-    if not wire then return nil end
-    local out=api.json_to_table(wire:match("\n(.*)$"))
-    if out.ok then return out.data end
+  local function send(name, args, repeat_id)
+    if not repeat_id then
+      index = index + 1
+    end
+    local id = ("%08x"):format(index) .. string.rep("f", 24)
+    wire = nil
+    local payload = "FC1 "
+      .. id
+      .. " 1\n"
+      .. api.table_to_json({ cmd = name, args = args or {}, session = session })
+    receiver({ payload = payload, source_port = 45678, player_index = 1 })
+    if not wire then
+      return nil
+    end
+    local out = api.json_to_table(wire:match("\n(.*)$"))
+    if out.ok then
+      return out.data
+    end
     return false
   end
-  assert(send("poll")==nil)
-  desktop.multiplayer=true
+  assert(send("poll") == nil)
+  desktop.multiplayer = true
   cmd("link")
-  assert(send("poll")==nil)
-  desktop.multiplayer=false
+  assert(send("poll") == nil)
+  desktop.multiplayer = false
   cmd("link")
-  cmd("ask","hello")
-  local poll=assert(send("poll"))
-  assert(poll.event.question=="hello" and poll.context.surface=="nauvis")
-  session=poll.session
-  assert(send("poll",{},true).event.question=="hello")
+  local w = assert(desktop.gui.screen.fai_engineer_window)
+  local field = w.compose.fai_chat_input
+  assert(field.focused)
+  field.text = "hello"
+  click(field, defines.events.on_gui_confirmed)
+  assert(field.text == "" and w.messages.scrolled)
+  local poll = assert(send("poll"))
+  assert(poll.event.question == "hello" and poll.context.surface == "nauvis")
+  session = poll.session
+  assert(send("poll", {}, true).event.question == "hello")
   assert(not send("poll").event)
-  assert(send("power").budget.use_w>=0)
-  assert(send("audit").machines>=0)
-  assert(send("production",{items={"iron-plate"}})["iron-plate"])
-  assert(send("inventory",{items={"iron-plate"}})["iron-plate"]==0)
-  assert(send("reply",{message="test"}).sent)
-  assert(send("research_now")==false)
-  assert(send("build")==false)
-  assert(send("propose",{action="spawn"}).approval)
-  cmd("approve","wrong")
-  assert(#send("engineers")==0)
-  local token=send("propose",{action="spawn"}).approval
-  cmd("approve",token)
-  assert(#send("engineers")==1)
-  local follow=send("propose",{action="follow"}).approval
-  cmd("approve",follow)
-  cmd("approve",follow)
-  assert(send("engineers")[1].queue==1)
-  local e={action="solar",entities={{n="solar-panel",x=12.5,y=12.5}}}
-  for _,o in pairs(s.find_entities_filtered{area={{5,5},{22,22}},type={"tree","simple-entity"}}) do o.destroy() end
-  local tiles={}
-  for x=5,22 do for y=5,22 do tiles[#tiles+1]={name="grass-1",position={x,y}} end end
-  s.set_tiles(tiles)
-  local result=send("propose",e)
-  assert(result and result.approval and result.need["solar-panel"]==1,api.table_to_json({r=result}))
-  cmd("cancel")
-  cmd("approve",result.approval)
-  assert(s.count_entities_filtered{type="entity-ghost"}==0)
-  result=send("propose",e)
-  game.tick=game.tick+7201
-  cmd("approve",result.approval)
-  assert(s.count_entities_filtered{type="entity-ghost"}==0)
-  result=send("propose",e)
-  cmd("approve",result.approval)
-  B.tick({})
-  assert(s.count_entities_filtered{type="entity-ghost"}==1)
-  -- Exercise the actual Rust-generated blocks against Factorio placement.
-  local function check_block(action, specs, x, y)
-    for _,o in pairs(s.find_entities_filtered{area={{x-5,y-5},{x+24,y+22}},type={"tree","simple-entity","cliff"}}) do o.destroy() end
-    local land={}
-    for i=-5,24 do for j=-5,22 do
-      land[#land+1]={name=(action=="steam" and j<0) and "water" or "grass-1",position={x+i,y+j}}
-    end end
-    s.set_tiles(land)
-    local count=s.count_entities_filtered{type="entity-ghost"}
-    for _,spec in ipairs(specs) do spec.x=spec.x+x; spec.y=spec.y+y end
-    local proposal=send("propose",{action=action,entities=specs})
-    assert(proposal and proposal.approval,api.table_to_json({result=proposal}))
-    cmd("approve",proposal.approval)
-    for _=1,20 do B.tick({}) end
-    assert(s.count_entities_filtered{type="entity-ghost"}==count+#specs)
+  assert(send("power").budget.use_w >= 0)
+  assert(send("audit").machines >= 0)
+  assert(send("production", { items = { "iron-plate" } })["iron-plate"])
+  assert(send("inventory", { items = { "iron-plate" } })["iron-plate"] == 0)
+  assert(send("reply", { message = "test" }).sent)
+  assert(send("research_now") == false)
+  assert(send("build") == false)
+  assert(send("propose", { action = "spawn" }).approval == true)
+  assert(w.actions.visible)
+  click(w.compose.fai_chat_mic)
+  local listen = assert(send("poll").listen)
+  assert(not send("poll", { voice = { id = listen, draft = "approve" } }).event)
+  assert(field.text == "approve" and #send("engineers") == 0)
+  field.text = ""
+  cmd("approve", "wrong")
+  assert(#send("engineers") == 0)
+  assert(send("approve") == false)
+  assert(send("propose", { action = "follow" }).error == "pending")
+  click(w.actions.fai_chat_approve)
+  assert(not w.actions.visible)
+  assert(#send("engineers") == 1)
+  local c = A.entity_of("main")
+  assert(c and c.get_main_inventory().is_empty())
+  assert(send("propose", { action = "follow" }).approval)
+  cmd("ask", "approve")
+  cmd("approve")
+  assert(send("engineers")[1].queue == 1)
+  local e = { action = "solar", entities = { { n = "solar-panel", x = 12.5, y = 12.5 } } }
+  for _, o in
+    pairs(
+      s.find_entities_filtered({ area = { { -8, -8 }, { 30, 26 } }, type = { "tree", "simple-entity", "cliff" } })
+    )
+  do
+    o.destroy()
   end
-  check_block("iron-plate",api.json_to_table([==[@@iron-plate@@]==]),-38,10)
-  check_block("steam",api.json_to_table([==[@@steam@@]==]),15,-40)
+  local tiles = {}
+  for x = -8, 30 do
+    for y = -8, 26 do
+      tiles[#tiles + 1] = { name = "grass-1", position = { x, y } }
+    end
+  end
+  s.set_tiles(tiles)
+  local f = desktop.force
+  for _, name in ipairs({
+    "solar-panel",
+    "iron-chest",
+    "inserter",
+    "assembling-machine-1",
+    "small-electric-pole",
+    "iron-gear-wheel",
+    "transport-belt",
+  }) do
+    f.recipes[name].enabled = true
+  end
+  local result = send("propose", e)
+  assert(result and result.approval and result.need["solar-panel"] == 1, api.table_to_json({ r = result }))
+  cmd("cancel")
+  cmd("approve")
+  assert(not storage.companion_work.order)
+  assert(send("propose", e).approval)
+  game.tick = game.tick + 7201
+  cmd("approve")
+  assert(not storage.companion_work.order)
+  e.mode = "bots"
+  assert(send("propose", e).error == "robots")
+  assert(s.count_entities_filtered({ type = "entity-ghost" }) == 0)
+  local function check_block(action, specs, x, y)
+    for _, o in
+      pairs(s.find_entities_filtered({
+        area = { { x - 5, y - 5 }, { x + 24, y + 22 } },
+        type = {
+          "tree",
+          "simple-entity",
+          "cliff",
+        },
+      }))
+    do
+      o.destroy()
+    end
+    local land = {}
+    for i = -5, 24 do
+      for j = -5, 22 do
+        land[#land + 1] =
+          { name = (action == "steam" and j < 0) and "water" or "grass-1", position = { x + i, y + j } }
+      end
+    end
+    s.set_tiles(land)
+    for _, spec in ipairs(specs) do
+      spec.x = spec.x + x
+      spec.y = spec.y + y
+      f.recipes[spec.n].enabled = true
+    end
+    local proposal = send("propose", { action = action, entities = specs })
+    assert(proposal and proposal.approval, api.table_to_json({ result = proposal }))
+    cmd("cancel")
+  end
+  check_block("iron-plate", api.json_to_table([==[@@iron-plate@@]==]), -38, 10)
+  check_block("steam", api.json_to_table([==[@@steam@@]==]), 15, -40)
+  local function make(name, x, y)
+    return assert(s.create_entity({ name = name, position = { x, y }, force = f }))
+  end
+  local function step()
+    Work.tick(handlers, desktop, desktop.print)
+    A.tick()
+  end
+  assert(c.teleport({ 0, 0 }))
+  desktop.character = make("character", 1, 0)
+  local human = desktop.character.get_main_inventory()
+  desktop.get_main_inventory = function()
+    return human
+  end
+  human.insert({ name = "iron-plate", count = 2 })
+  local chest = make("iron-chest", 2.5, 2.5)
+  chest.insert({ name = "iron-plate", count = 4 })
+  local belt = make("transport-belt", 3.5, 1.5)
+  assert(belt.get_transport_line(1).insert_at_back({ name = "copper-plate", count = 1 }))
+  assert(send("propose", { action = "belt", item = "copper-plate", count = 1 }).approval)
+  cmd("approve")
+  for i = 1, 5 do
+    step()
+  end
+  assert(c.get_item_count("copper-plate") == 1 and belt.get_transport_line(1).get_item_count() == 0)
+  local boiler = make("boiler", -2.5, -2)
+  chest.insert({ name = "coal", count = 4 })
+  local supply = send("supplies", { items = { "coal", "iron-plate" } })
+  assert(supply.chests.coal == 4)
+  assert(send("propose", { action = "refuel", item = "coal", count = 4 }).approval)
+  cmd("approve")
+  for i = 1, 10 do
+    step()
+  end
+  assert(boiler.get_fuel_inventory().get_item_count("coal") == 4 and chest.get_item_count("coal") == 0)
+  local craft = assert(send("propose", { action = "craft", item = "iron-gear-wheel", count = 3 }))
+  assert(craft.missing["iron-plate"] == 2, api.table_to_json(craft))
+  cmd("approve")
+  for i = 1, 6 do
+    step()
+  end
+  assert(c.get_item_count("iron-plate") == 4 and chest.get_item_count("iron-plate") == 0)
+  assert(storage.companion_work.order.stage == "waiting")
+  action(desktop, "give")
+  assert(human.get_item_count("iron-plate") == 0 and c.get_item_count("iron-plate") == 6)
+  step()
+  assert(c.crafting_queue_size > 0)
+  assert(send("propose", { action = "stop" }).approval)
+  cmd("cancel")
+  for i = 1, 85 do
+    UI.say(desktop, "message " .. i)
+  end
+  assert(#storage.companion_history[1] == 80)
+  click(w.options.fai_chat_clear)
+  assert(field.text == "")
+  click(desktop.gui.top.fai_chat_toggle)
+  assert(not desktop.gui.screen.fai_engineer_window)
+  cmd("chat")
+  assert(desktop.gui.screen.fai_engineer_window)
+  assert(#storage.companion_history[1] == 0 and not pending)
+  assert(send("reply", { message = "stale" }).relink)
+  session = send("poll").session
   cmd("unlink")
-  assert(send("poll")==nil)
+  assert(send("poll") == nil)
+  storage.test_phase = "craft"
   log("COMMANDER_SMOKE_OK")
 end
+
+real_script.on_nth_tick(5, function()
+  local s = _G.game.surfaces[1]
+  desktop.index, desktop.name, desktop.position = 1, "Alice", { x = 0, y = 0 }
+  desktop.surface, desktop.force = s, _G.game.forces.player
+  desktop.print = function(msg)
+    log(msg)
+  end
+  local c = A.entity_of("main")
+  local phase = storage.test_phase
+  local say = function(text)
+    log(text)
+  end
+  Work.tick(handlers, desktop, say)
+  if storage.companion_work and storage.companion_work.order then
+    return
+  end
+  if phase == "craft" then
+    assert(c.get_item_count("iron-gear-wheel") == 3)
+    assert(c.get_item_count("iron-plate") == 0)
+    local o, r =
+      Work.prepare(handlers, desktop, { action = "line", item = "iron-gear-wheel", count = 1, x = 14, y = 7 })
+    assert(o, api.table_to_json(r))
+    assert(r.need["inserter"] == 2)
+    for k, n in pairs(r.need) do
+      c.insert({ name = k, count = n })
+    end
+    storage.config.free_materials = true
+    Work.begin(handlers, desktop, o)
+    storage.test_phase = "line"
+  elseif phase == "line" then
+    local machine = assert(s.find_entity("assembling-machine-1", { 17.5, 8.5 }))
+    assert(machine.get_recipe().name == "iron-gear-wheel")
+    assert(c.get_item_count("assembling-machine-1") == 0)
+    local input = assert(s.find_entity("iron-chest", { 14.5, 8.5 }))
+    input.insert({ name = "iron-plate", count = 4 })
+    local supply =
+      s.create_entity({ name = "electric-energy-interface", position = { 15, 5 }, force = desktop.force })
+    assert(supply)
+    storage.test_phase = "verify"
+  elseif phase == "verify" then
+    local output = assert(s.find_entity("iron-chest", { 20.5, 8.5 }))
+    if output.get_item_count("iron-gear-wheel") >= 1 then
+      local o, r = Work.prepare(handlers, desktop, { action = "collect", item = "iron-gear-wheel", count = 1 })
+      assert(o, api.table_to_json(r))
+      Work.begin(handlers, desktop, o)
+      storage.test_phase = "collected"
+    end
+  elseif phase == "collected" then
+    assert(c.get_item_count("iron-gear-wheel") == 4)
+    local o, r = Work.prepare(handlers, desktop, { action = "supply", item = "iron-plate", count = 3 })
+    assert(o, api.table_to_json(r))
+    c.insert({ name = "iron-plate", count = 3 })
+    Work.begin(handlers, desktop, o)
+    storage.test_phase = "supplied"
+  elseif phase == "supplied" then
+    assert(c.get_item_count("iron-plate") == 0)
+    assert(storage.agents.main.mate_delivered == 3)
+    local roboport = assert(s.create_entity({ name = "roboport", position = { -4, -4 }, force = desktop.force }))
+    roboport.energy = 100000000
+    assert(
+      roboport.get_inventory(defines.inventory.roboport_robot).insert({ name = "construction-robot", count = 1 })
+        == 1
+    )
+    storage.test_phase = "robot"
+  elseif phase == "robot" then
+    local o, r = Work.prepare(
+      handlers,
+      desktop,
+      { action = "solar", mode = "bots", entities = { { n = "solar-panel", x = 12.5, y = 12.5 } } }
+    )
+    assert(o, api.table_to_json(r))
+    assert(r.missing["solar-panel"] == 1)
+    Work.begin(handlers, desktop, o)
+    storage.test_phase = "blueprint"
+  elseif phase == "blueprint" then
+    assert(s.count_entities_filtered({ type = "entity-ghost", ghost_name = "solar-panel" }) == 1)
+    assert(s.count_entities_filtered({ name = "solar-panel" }) == 0)
+    storage.test_leader = { surface = s, connected = true, position = { x = 2, y = 15 } }
+    storage.test_phase = "follow"
+  elseif phase == "follow" or phase == "move_again" then
+    local prev = storage.last_position or c.position
+    assert(math.abs(prev.x - c.position.x) < 2 and math.abs(prev.y - c.position.y) < 2)
+    storage.last_position = c.position
+    local dest = storage.test_leader.position
+    if (dest.x - c.position.x) ^ 2 + (dest.y - c.position.y) ^ 2 <= 36 then
+      if phase == "follow" then
+        storage.test_leader.position = { x = 24, y = 14 }
+        storage.test_phase = "move_again"
+      else
+        Work.stop(desktop)
+        assert(not storage.agents.main.task and #storage.agents.main.tasks == 0)
+        storage.test_phase = "done"
+        log("TEAMMATE_LINE_OK")
+      end
+    end
+  end
+end)
 return M

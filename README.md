@@ -1,4 +1,4 @@
-> **Windows single-player fork**
+> **Windows single-player fork by Vladislav Lupanov**
 > Use the [companion setup guide](companion/README.md) for a normal Windows save, local UDP and a paired Mac with ChatGPT. The original multiplayer setup follows below.
 
 <div align="center">
@@ -6,8 +6,6 @@
 <img src="docs/assets/banner.svg" alt="Factorio AI Commander" width="100%" />
 
 **An AI engineer teammate for *Factorio 2.1* and *Space Age* that plans your factory and builds it by hand. Written in Rust.**
-
-**English** · [简体中文](README.zh-CN.md)
 
 [![CI](https://github.com/saudademjj/factorio-ai-commander-space-age/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/saudademjj/factorio-ai-commander-space-age/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/badge/dynamic/toml?url=https%3A%2F%2Fraw.githubusercontent.com%2Fsaudademjj%2Ffactorio-ai-commander-space-age%2Fmain%2Frust%2FCargo.toml&query=%24.package.version&prefix=v&style=flat-square&label=release&color=D97706&labelColor=0F172A)](https://github.com/saudademjj/factorio-ai-commander-space-age/releases/latest)

@@ -1,5 +1,3 @@
--- 太空平台（阶段 E2 + Track C 星际航行与小行星防线）：建平台、画虚影（含炮塔优先级/装弹/多过滤）、读防御与航行状态、设航线时刻表。
--- 平台的起步包和施工材料全走原生物流（发射井在机器人物流网里、自动为轨道上的平台请求物品）。
 
 local util = require("modules.util")
 local B = require("modules.builder")
@@ -23,7 +21,6 @@ local function state_name(p)
   return inv_names(defines.space_platform_state)[p.state] or tostring(p.state)
 end
 
---- 打开发射井“自动为轨道上的平台请求物品”。positions 给了只改这几座（AI 建的），不给就不改
 local function silo_requests(surf, force, positions)
   local out = {}
   for _, pos in ipairs(positions or {}) do
@@ -39,18 +36,17 @@ local function silo_requests(surf, force, positions)
   return out
 end
 
---- 新建平台（同名的已有就直接返回它）；顺带打开给定发射井的自动请求
 function P.create(a)
   local force = util.force()
   local name = a.name
-  if type(name) ~= "string" or name == "" then error("平台名不能为空") end
+  if type(name) ~= "string" or name == "" then error("Platform name required") end
   local p = find(name)
   local created = false
   if not p then
     local pack = a.starter_pack or "space-platform-starter-pack"
-    if not prototypes.item[pack] then error("没有起步包 " .. tostring(pack)) end
+    if not prototypes.item[pack] then error("Missing starter kit " .. tostring(pack)) end
     p = force.create_space_platform { name = name, planet = a.planet or "nauvis", starter_pack = pack }
-    if not p then error("新建平台失败") end
+    if not p then error("Platform creation failed") end
     created = true
   end
   local surf = util.surface(a.surface)
@@ -69,22 +65,22 @@ end
 local function owned_platform(force, name, index)
   local owner = owner_table(force)[name]
   if not owner or (index and owner.index ~= index) then
-    error("没有可核对的 AI 平台所有权")
+    error("No verified engineer platform ownership")
   end
   for _, p in pairs(force.platforms) do
     if p.valid and p.index == owner.index then
-      if p.name ~= name then error("AI 平台已改名，未修改任何平台") end
+      if p.name ~= name then error("Platform renamed. No changes.") end
       return p, owner
     end
   end
-  error("已记录的 AI 平台已不在，未自动接管同名平台")
+  error("Registered platform missing. No changes.")
 end
 
 function P.create_owned(a)
   local force = util.force()
   local name = a.name
-  if type(name) ~= "string" or not name:match("%S") then error("平台名不能为空") end
-  if type(a.layout) ~= "string" then error("平台布局无效") end
+  if type(name) ~= "string" or not name:match("%S") then error("Platform name required") end
+  if type(a.layout) ~= "string" then error("Invalid layout") end
   local surf = util.surface(a.surface)
   local map = owner_table(force)
   local p, owner
@@ -92,12 +88,12 @@ function P.create_owned(a)
   if map[name] then
     p, owner = owned_platform(force, name)
     if owner.planet ~= a.planet or owner.layout ~= a.layout then
-      error("平台名已绑定其他行星或布局，未修改任何平台")
+      error("Name bound to another planet or layout")
     end
   else
-    if find(name) then error("已有未登记所有权的同名平台，请使用不同名称") end
+    if find(name) then error("Choose a unique platform name") end
     p = force.create_space_platform { name = name, planet = a.planet, starter_pack = "space-platform-starter-pack" }
-    if not p then error("新建平台失败") end
+    if not p then error("Platform creation failed") end
     map[name] = { index = p.index, planet = a.planet, layout = a.layout }
     created = true
   end
@@ -105,10 +101,8 @@ function P.create_owned(a)
            silos = silo_requests(surf, force, a.silos) }
 end
 
---- 在平台上放虚影：tiles = {{x, y}, ...}，entities = {{n, x, y, d, r, f, fs, am, pt, iu}, ...}。
---- 支持机械臂单/多过滤、炮塔弹药 insert_plan、炮塔小行星目标优先级（pt / iu），全 pcall 保护。
 local function platform_ghosts(a, p)
-  if not p then error("没有平台 " .. tostring(a.name)) end
+  if not p then error("Missing platform " .. tostring(a.name)) end
   if not (p.hub and p.hub.valid) then return { ready = false, state = state_name(p) } end
   local s, force = p.surface, p.force
   local tile = a.tile or "space-platform-foundation"
@@ -125,7 +119,7 @@ local function platform_ghosts(a, p)
   end
   for _, e in ipairs(a.entities or {}) do
     local name, x, y = e.n, e.x, e.y
-    if not prototypes.entity[name] then error("实体名无效: " .. tostring(name)) end
+    if not prototypes.entity[name] then error("Invalid entity: " .. tostring(name)) end
     local have = s.find_entities_filtered { position = { x, y }, force = force }
     local dup = false
     for _, h in pairs(have) do
@@ -594,9 +588,9 @@ function P.ghosts(a)
 end
 
 function P.ghosts_owned(a)
-  if type(a.index) ~= "number" then error("缺少可核对的平台编号") end
+  if type(a.index) ~= "number" then error("Missing platform ID") end
   local p, owner = owned_platform(util.force(), a.name, a.index)
-  if owner.layout ~= a.layout then error("记录的平台布局不匹配") end
+  if owner.layout ~= a.layout then error("Layout mismatch") end
   local result = platform_ghosts(a, p)
   if result.ready and a.throttle then owner.throttle = a.throttle end
   if result.ready and a.collector_filters then owner.collector_filters = a.collector_filters end
@@ -1310,7 +1304,7 @@ local function configure_thruster_throttle(p, spec)
       "throttle_not_built",
       (not (p.hub and p.hub.valid)) and "hub" or "pump",
       spec.pump,
-      "巡航限速所需的泵或线路尚未建成"
+      "Cruise pump or wire unfinished"
     )
   end
   local relay_positions = (type(spec.relays) == "table" and #spec.relays > 0) and spec.relays or { spec.relay }
@@ -1320,7 +1314,7 @@ local function configure_thruster_throttle(p, spec)
   for _, pos in ipairs(relay_positions) do
     local relay = surface.find_entity("medium-electric-pole", pos)
     if not (relay and relay.valid and relay.force == force) then
-      return throttle_err("throttle_not_built", "relay", pos, "巡航限速所需的泵或线路尚未建成")
+      return throttle_err("throttle_not_built", "relay", pos, "Cruise pump or wire unfinished")
     end
     relay_wires[#relay_wires + 1] = relay.get_wire_connector(circuit, true)
   end
@@ -1334,7 +1328,7 @@ local function configure_thruster_throttle(p, spec)
   local prev = hub_wire
   for _, rw in ipairs(relay_wires) do
     if not connect(prev, rw) then
-      return throttle_err("throttle_wire_failed", nil, nil, "巡航限速电路无法接通")
+      return throttle_err("throttle_wire_failed", nil, nil, "Cannot connect cruise circuit")
     end
     prev = rw
   end
@@ -1355,7 +1349,7 @@ local function configure_thruster_throttle(p, spec)
       { ent = modc, pos = combs.modulo, tag = "throttle-mod" },
     }) do
       if not (check.ent and check.ent.valid and check.ent.force == force) then
-        return throttle_err("throttle_not_built", check.tag, check.pos, "巡航限速所需的组合器尚未建成")
+        return throttle_err("throttle_not_built", check.tag, check.pos, "Cruise combinator unfinished")
       end
     end
     -- Pure-vanilla 4-combinator dual-rate PWM thruster throttle (zero disabled_by_script):
@@ -1460,7 +1454,7 @@ local function configure_thruster_throttle(p, spec)
     }
     for _, edge in ipairs(edges) do
       if not connect(edge[1], edge[2]) then
-        return throttle_err("throttle_wire_failed", nil, nil, "巡航限速电路无法接通")
+        return throttle_err("throttle_wire_failed", nil, nil, "Cannot connect cruise circuit")
       end
     end
     local control = pump.get_or_create_control_behavior()
@@ -1474,7 +1468,7 @@ local function configure_thruster_throttle(p, spec)
   end
   local pump_wire = pump.get_wire_connector(circuit, true)
   if not connect(prev, pump_wire) then
-    return throttle_err("throttle_wire_failed", nil, nil, "巡航限速电路无法接通")
+    return throttle_err("throttle_wire_failed", nil, nil, "Cannot connect cruise circuit")
   end
   local control = pump.get_or_create_control_behavior()
   control.circuit_condition = { first_signal = signal_s, comparator = "<", constant = spec.limit_km_s }
@@ -2853,7 +2847,6 @@ local function source_rocket_departure_state(p, owner, recs)
   }
 end
 
---- 提高源星发射井物流网的着陆台机器人馈送臂目标（仅 AI 建造、仅提高、幂等）。
 function P.raise_source_robot_feeder(a)
   local surface = util.surface(a.surface)
   local force = util.force()
@@ -2927,11 +2920,10 @@ function P.raise_source_robot_feeder(a)
            found = #feeders, warning = warning }
 end
 
---- 设置太空平台星际航线时刻表（2.1 LuaSchedule set_records / add_record / schedule 全兼容）与暂停/启航状态。
 --- args: { name, records = { { station = "vulcanus", wait_conditions = {...} }, ... }, paused = false }
 function P.set_schedule(a)
   local p = find(a.name)
-  if not p then error("没有平台 " .. tostring(a.name)) end
+  if not p then error("Missing platform " .. tostring(a.name)) end
   local owner = owner_table(p.force)[a.name]
   local recs = (type(a.records) == "table" and a.records) or (type(a.schedule) == "table" and a.schedule) or nil
   local prior_suspended_by = owner and owner.index == p.index and owner.stores_suspended_by or nil
@@ -3136,7 +3128,7 @@ function P.set_schedule(a)
   if recs and #recs > 0 then
     set_ok = apply_schedule_records(p, recs)
     if not set_ok then
-      error("设置平台航线失败（2.1 LuaSpacePlatform 时刻表接口拒绝该记录）")
+      error("Platform schedule rejected")
     end
   end
   if a.paused ~= nil then
@@ -3236,7 +3228,7 @@ local function migration_warn_once(owner, message)
   if type(owner) ~= "table" or owner.home_conditions_warning ~= nil then return end
   owner.home_conditions_warning = message
   pcall(function()
-    local prefix = "[AI 工程师]"
+    local prefix = "[Engineer]"
     local ok_cfg, cfg = pcall(function()
       if type(util) == "table" and type(util.cfg) == "function" then return util.cfg() end
       return nil
@@ -3423,7 +3415,6 @@ local function inspect_stranded_vitals(p, home)
   }
 end
 
---- 平台状态：阶段、位置、航速、航线、地基/虚影/建筑数、炮塔与弹药/推进器/受损统计、枢纽库存、收集器状态、发射井请求目标
 local function platform_status(a, p)
   local force = util.force()
   local list = {}
@@ -3635,17 +3626,16 @@ function P.status(a)
 end
 
 function P.status_owned(a)
-  if type(a.index) ~= "number" then error("缺少可核对的平台编号") end
+  if type(a.index) ~= "number" then error("Missing platform ID") end
   local p = owned_platform(util.force(), a.name, a.index)
   return platform_status(a, p)
 end
 
---- 纯原版退役外星永久搁浅 AI 平台，或清理已被小行星彻底摧毁的 AI 平台残余归属登记（零免费返还、绝不接管玩家同名平台）
 function P.retire_stranded(a)
   local force = util.force()
   local name = a and a.name
   if type(name) ~= "string" or not name:match("%S") then
-    error("平台名不能为空")
+    error("Platform name required")
   end
   local home = (a and type(a.home) == "string" and a.home ~= "") and a.home or "nauvis"
   local map = owner_table(force)
@@ -3674,12 +3664,12 @@ function P.retire_stranded(a)
     }
   end
   if p.name ~= name then
-    error("AI 平台已改名，未修改任何平台")
+    error("Platform renamed. No changes.")
   end
   local vitals = inspect_stranded_vitals(p, home)
   if not vitals.stranded_remote then
     error(string.format(
-      "拒绝退役非永久搁浅平台 %s（loc=%s, paused=%s, ghosts=%d, thrusters=%d, collectors=%d, fuel=%.2f, ox=%.2f）",
+      "Cannot retire platform %s (location=%s, paused=%s, ghosts=%d, thrusters=%d, collectors=%d, fuel=%.2f, ox=%.2f)",
       name,
       tostring(vitals.location),
       tostring(vitals.paused),
@@ -3713,7 +3703,6 @@ function P.retire_stranded(a)
   }
 end
 
---- 补给站的物流网：网里有没有起步包、各物品数、机器人数（看机器人送货是不是卡住）
 function P.network(a)
   local surf = util.surface(a.surface)
   local force = util.force()
@@ -3725,7 +3714,6 @@ function P.network(a)
     local r = surf.find_entities_filtered { position = { pos[1], pos[2] }, name = "roboport", force = force }[1]
     local net = r and r.logistic_network
     if net and seen[net.network_id] then
-      -- 同一张网只报一次
     elseif net then
       seen[net.network_id] = true
       local items = {}
@@ -3748,7 +3736,6 @@ function P.network(a)
   return out
 end
 
---- 地面上的货运着陆台（一颗星最多一个）：位置、库存、物流请求
 local function pad_info(pad)
   local items = {}
   for _, it in pairs(pad.get_inventory(defines.inventory.cargo_landing_pad_main).get_contents()) do
@@ -3776,7 +3763,6 @@ function P.landing_pads(a)
   return { pads = out }
 end
 
---- 给着陆台设物流请求：items = {物品 = min}，从 planet 轨道上的平台进口。
 function P.landing_request(a)
   local surf = util.surface(a.surface)
   local out = {}
@@ -3789,7 +3775,7 @@ function P.landing_request(a)
       local secs = pad.get_logistic_sections()
       local sec = secs.sections[1] or secs.add_section()
       for item, n in pairs(a.items or {}) do
-        if not prototypes.item[item] then error("物品名无效: " .. tostring(item)) end
+        if not prototypes.item[item] then error("Invalid item: " .. tostring(item)) end
         local slot = nil
         local used = {}
         for i, f in pairs(sec.filters) do
@@ -3808,13 +3794,12 @@ function P.landing_request(a)
   return { pads = out }
 end
 
---- 给太空平台枢纽设跨星物流请求：从 planet 轨道进口 items = {物品 = min}。
 --- args: { name, planet, items = { [item] = min_count }, clear_group = optional_group_name }
 function P.set_requests(a)
   local p = find(a.name)
-  if not p then error("没有平台 " .. tostring(a.name)) end
+  if not p then error("Missing platform " .. tostring(a.name)) end
   if not (p.hub and p.hub.valid) then
-    return { ok = false, name = p.name, reason = "平台枢纽尚未建成", state = state_name(p) }
+    return { ok = false, name = p.name, reason = "Platform hub unfinished", state = state_name(p) }
   end
   local planet = a.planet or "nauvis"
   local secs = p.hub.get_logistic_sections()
@@ -3823,7 +3808,7 @@ function P.set_requests(a)
     if ok_pt and pt then secs = pt end
   end
   if not secs then
-    error("平台枢纽不支持物流请求分组")
+    error("Hub does not support logistic groups")
   end
   local sec = nil
   local req_items = type(a.items) == "table" and a.items or {}
@@ -3874,11 +3859,11 @@ function P.set_requests(a)
   else
     sec = secs.sections[1] or secs.add_section()
   end
-  if not sec then error("无法创建平台物流请求分组") end
+  if not sec then error("Cannot create platform logistic group") end
   local n_set = 0
   local set_map = {}
   for item, n in pairs(req_items) do
-    if not prototypes.item[item] then error("物品名无效: " .. tostring(item)) end
+    if not prototypes.item[item] then error("Invalid item: " .. tostring(item)) end
     local cnt = math.floor(tonumber(n) or 0)
     if cnt > 0 then
       local slot = nil
@@ -4030,9 +4015,6 @@ local function silo_targeting_platform(surf, force, silos, p)
   return false
 end
 
---- 尾货专用原子同步：严格按 AI 平台所有权与编号 (name, index) 定位平台，
---- 在落笔当刻重新计算实时虚影、枢纽库存、在港状态与 request_missing，
---- 仅操作专属分组 fai:tail:<index>，绝不触碰其他航线请求组。
 function P.sync_construction_tail(a)
   local force = util.force()
   local name = a and a.name
@@ -4352,13 +4334,11 @@ function P.sync_construction_tail(a)
   }
 end
 
---- 非作弊着陆初始化：仅当目标星球已研究 planet-discovery-* 且至少有一艘己方有效平台停靠该星球轨道时，
---- 创建其地表并继承 Nauvis 的无敌人/和平模式设置，避免 switch_surface 报错「找不到表面」。
 function P.ensure_planet_surface(a)
   local name = a and a.planet
-  if type(name) ~= "string" or name == "" then error("缺少目标星球名 planet") end
+  if type(name) ~= "string" or name == "" then error("Missing planet") end
   local planet = game.planets[name]
-  if not planet then error("未知星球: " .. tostring(name)) end
+  if not planet then error("Unknown planet: " .. tostring(name)) end
   if planet.surface and planet.surface.valid then
     return { ok = true, created = false, surface = planet.surface.name }
   end
@@ -4366,7 +4346,7 @@ function P.ensure_planet_surface(a)
   if name ~= "nauvis" then
     local disc = force.technologies["planet-discovery-" .. name]
     if not (disc and disc.researched) then
-      error("尚未研究 planet-discovery-" .. name .. "，不能初始化该星球表面")
+      error("Research required for planet-discovery-" .. name .. " before creating the surface.")
     end
     local orbiting = false
     for _, p in pairs(force.platforms) do
@@ -4376,11 +4356,11 @@ function P.ensure_planet_surface(a)
       end
     end
     if not orbiting then
-      error("尚无己方太空平台抵达 " .. name .. " 轨道，不能初始化该星球表面")
+      error("No friendly platform in orbit around " .. name .. ". Cannot create surface.")
     end
   end
   local surface = planet.create_surface()
-  if not surface then error("创建星球表面失败: " .. name) end
+  if not surface then error("Surface creation failed: " .. name) end
   local nauvis = game.surfaces.nauvis
   if nauvis and nauvis.valid then
     local src = nauvis.map_gen_settings

@@ -1,6 +1,3 @@
--- 扫描器：矿点聚类、水源岸线、占用栅格（给指挥程序 A* 自动连接器用）、电力满足率估算、
--- 产量统计、总线饱和度采样、原型导出，以及存量工厂感知（产能审计、取料点、地图协作标签）。
--- 本模块不保存可变的模块级状态；电力采样缓存放在 storage.power_sample。
 
 local util = require("modules.util")
 
@@ -74,9 +71,6 @@ local function tile_supports_rail_support(name, layers, fluid)
   return not layers["water_tile"]
 end
 
---- Space Age 地形格分类：
----   L 岩浆   O 浅油海(可放高架桥墩)   D 深油海   I 氨海/碎冰(可放高架桥墩)
----   M 可融化冰面(需铺 concrete，不可直放管/建筑)   W Gleba 湿地   ~ 普通水
 local function classify_tile_proto(name, proto, extended)
   if name == "out-of-map" then return "X" end
   local layers = tile_layers(proto)
@@ -118,7 +112,6 @@ local function clamp_radius(r, default, maximum)
 end
 
 ---------------------------------------------------------------------------
--- 矿点聚类：按 cell×cell 网格汇总，再做 8 邻接连通分量
 ---------------------------------------------------------------------------
 
 function S.resources(args)
@@ -155,7 +148,6 @@ function S.resources(args)
     local seen = {}
     for k, c in pairs(g) do
       if not seen[k] then
-        -- 广度优先合并相邻网格
         local stack = { c }
         seen[k] = true
         local acc = { amount = 0, n = 0, sx = 0, sy = 0, x1 = c.cx, y1 = c.cy, x2 = c.cx, y2 = c.cy }
@@ -205,10 +197,8 @@ function S.resources(args)
 end
 
 ---------------------------------------------------------------------------
--- 资源实体列表（原油井这类流体资源：每口井一个实体，要逐个放抽油机）
 ---------------------------------------------------------------------------
 
--- 让 center 周围 chunks 格区块半径内还没生成的区块立刻生成（新地图只生成了出生点附近，远处矿点扫不到）
 function S.generate_chunks(args)
   local surf = util.surface(args.surface)
   local center = util.pos(args.center or { 0, 0 })
@@ -234,7 +224,7 @@ function S.resource_entities(args)
   local area = util.area(args.area)
   local w = area.right_bottom.x - area.left_top.x
   local h = area.right_bottom.y - area.left_top.y
-  if w <= 0 or h <= 0 or w * h > 1048576 then error("区域必须非空且不超过 1024x1024") end
+  if w <= 0 or h <= 0 or w * h > 1048576 then error("Area must be nonempty and within 1024x1024") end
   local limit = math.min(tonumber(args.limit) or 400, 2000)
   local out = {}
   for _, e in pairs(surf.find_entities_filtered { area = area, type = "resource", name = args.name }) do
@@ -245,16 +235,13 @@ function S.resource_entities(args)
 end
 
 ---------------------------------------------------------------------------
--- 水源：找有陆地相邻的水格（岸线），按 16 格聚类返回候选点
 ---------------------------------------------------------------------------
 
--- 还没生成的区块读出来是 out-of-map，它也带 water_tile 碰撞层：不算水（否则未探索区的边缘会被当成岸线放抽水泵）
 local function liquid_tile_lists(surf, area)
   local ok, tiles = pcall(surf.find_tiles_filtered, { area = area, collision_mask = "water_tile" })
   if not ok then
     tiles = surf.find_tiles_filtered { area = area, name = { "water", "deepwater", "water-green", "deepwater-green", "water-shallow", "water-mud" } }
   end
-  -- 兼容只带 lava_tile 不带 water_tile 的岩浆块（Space Age 2.1 中所有岩浆地块均已含 water_tile）
   if has_lava_only_tiles() then
     local okl, ltiles = pcall(surf.find_tiles_filtered, { area = area, collision_mask = "lava_tile" })
     return tiles, okl and ltiles or nil
@@ -310,7 +297,6 @@ local function scan_shores(args, default_fluid)
     local t = item.tile
     local p = t.position
     local fl = item.fluid
-    -- 岸线：四邻里有非液体格
     local shore = not (water[(p.x + 1) .. ":" .. p.y] and water[(p.x - 1) .. ":" .. p.y]
       and water[p.x .. ":" .. (p.y + 1)] and water[p.x .. ":" .. (p.y - 1)])
     if shore then
@@ -335,22 +321,15 @@ local function scan_shores(args, default_fluid)
   return { water_tiles = #matched, total_liquid_tiles = #all_tiles, fluids = fluids, shores = out }
 end
 
---- 水源岸线：默认只返回真正可抽水（fluid == "water"）的岸线，避免把岩浆/油海/氨海误报为水源；
---- 传 args.fluid 可查指定流体（"lava" / "heavy-oil" / "ammoniacal-solution"）。
 function S.water(args)
   return scan_shores(args or {}, "water")
 end
 
---- 全星球流体岸线：不传 fluid 返回所有近海流体（水、岩浆、重油海、氨海）并带 fluid 标签。
 function S.fluid_shores(args)
   return scan_shores(args or {}, nil)
 end
 
 ---------------------------------------------------------------------------
--- 占用栅格：给 指挥程序选址与 A* 曼哈顿布线用
---   .  空地      T 树/石（可清）   ~ 水      R 矿（可建，矿不阻挡建筑）
---   H 人类建筑  A AI 建筑         X 其他阵营/悬崖等不可清障碍
---   belt 详情另外列出（位置、方向、物品）
 ---------------------------------------------------------------------------
 
 function S.is_ai_built(e)
@@ -372,7 +351,7 @@ function S.area_grid(args)
   local x0, y0 = floor(area.left_top.x), floor(area.left_top.y)
   local x1, y1 = ceil(area.right_bottom.x), ceil(area.right_bottom.y)
   local w, h = x1 - x0, y1 - y0
-  if w <= 0 or h <= 0 or w * h > 65536 then error("区域必须非空且不超过 65536 格") end
+  if w <= 0 or h <= 0 or w * h > 65536 then error("Area must be nonempty and within 65536 tiles") end
   local force = util.force()
   local extended = args.extended and true or false
   -- Belt contents cost two transport-line reads per belt and most of the reply's JSON; no caller reads them by default.
@@ -385,7 +364,6 @@ function S.area_grid(args)
   local total_cells = w * h
   local need_lava = has_lava_only_tiles()
 
-  -- 统计液体格数量：液体占主导（如 Fulgora 油海、Aquilo 氨海、Nauvis 大湖）时反填主液格并只扫少数干地/异类液格
   local ok_cnt, n_liq = pcall(surf.count_tiles_filtered, { area = search, collision_mask = "water_tile" })
   local fill_ch = "."
   local inverted = false
@@ -552,7 +530,6 @@ function S.area_grid(args)
     end
   end
 
-  -- Aquilo 可融化冰面（ice-rough / ice-smooth / ice-platform）：带 meltable 碰撞层，不可直放管/建筑，标 'M'（需铺 concrete）
   local okm, mtiles = pcall(surf.find_tiles_filtered, { area = search, collision_mask = "meltable" })
   if okm and mtiles then
     for i = 1, #mtiles do
@@ -568,8 +545,6 @@ function S.area_grid(args)
     end
   end
 
-  -- 2.1.24 实测：还没生成的区块里找不到任何地块（也不是 out-of-map），以前会被读成空地，选址和总线以为能建，
-  -- 放的时候游戏又说放不下（只报 blocked）。整块标成硬障碍（与原语义 prio['X']=6 一致：保留已预生成的液体/太空 prio=7 地块）
   for cy = floor(y0 / 32), floor(y1m1 / 32) do
     for cx = floor(x0 / 32), floor(x1m1 / 32) do
       if not surf.is_chunk_generated({ cx, cy }) then
@@ -633,7 +608,6 @@ function S.area_grid(args)
     end
   end
 
-  -- 没生成的区块边界 out-of-map：按悬崖一类的硬障碍标（直接覆写 'X'，与原语义跳过 liquid 后标 'X' 完全一致）
   local oom = surf.find_tiles_filtered { area = search, name = "out-of-map" }
   for i = 1, #oom do
     local p = oom[i].position
@@ -661,7 +635,6 @@ function S.area_grid(args)
     belt_parts[belts_n] = s .. '}'
   end
 
-  -- 旋转不变实体的 collision_box 缓存：避免为每个 1x1/对称实体构造 3 张 bounding_box 表
   local sym_cb = {}
   local function mark_entity(e, ename, ch, want)
     local cb = sym_cb[ename]
@@ -808,15 +781,13 @@ function S.area_grid(args)
   return { x0 = x0, y0 = y0, w = w, h = h, rows = rows, belts = belts }
 end
 
---- 矿物分布：O 是目标矿，R 是别的固体矿（含 Vulcanus hard-solid 钨矿），. 是没矿。
---- 传 include_plants=true 或 ore 为植物名（yumako-tree / jellystem）时一并扫描 Gleba 植物。
 function S.resource_grid(args)
   local surf = util.surface(args.surface)
   local area = util.area(args.area)
   local x0, y0 = math.floor(area.left_top.x), math.floor(area.left_top.y)
   local x1, y1 = math.ceil(area.right_bottom.x), math.ceil(area.right_bottom.y)
   local w, h = x1 - x0, y1 - y0
-  if w <= 0 or h <= 0 or w * h > 65536 then error("区域必须非空且不超过 65536 格") end
+  if w <= 0 or h <= 0 or w * h > 65536 then error("Area must be nonempty and within 65536 tiles") end
   local grid = {}
   for y = 1, h do
     local row = {}
@@ -882,8 +853,6 @@ function S.resource_grid(args)
   return { x0 = x0, y0 = y0, w = w, h = h, rows = rows, ore_tiles = n, plant_tiles = plant_n, soil_rows = soil_rows, soil_tiles = soil_n, categories = categories }
 end
 
---- 点火：给区域里 AI 建的、燃料栏是空的烧煤建筑（锅炉、烧煤机械臂…）各放几块燃料。
---- 只在沙盒（instant）模式由指挥层调用；其他模式提示玩家或让 AI 角色自己放。
 function S.kickstart_fuel(args)
   local cfg = util.cfg()
   if not (cfg.allow_cheats or cfg.free_materials) then
@@ -906,8 +875,6 @@ function S.kickstart_fuel(args)
 end
 
 ---------------------------------------------------------------------------
--- 电力：按电网采样耗电机器，估算满足率
---   working -> 1；low_power -> 缓冲能量 / 缓冲容量；no_power -> 0；空闲类状态不计入
 ---------------------------------------------------------------------------
 
 local CONSUMER_TYPES = {
@@ -985,8 +952,6 @@ function S.power(args)
     total_sum = total_sum + sum
     total_n = total_n + n
   end
-  -- 锅炉缺燃料时再加电站没用，单独报出来（只看燃煤锅炉，不算核电热交换器）
-  -- 后台周期供电巡检传 skip_boilers=true，避免无谓消耗；RCON 查询复用随建/拆即时失效的缓存锅炉列表
   local boilers, unfueled, dry_at = 0, 0, nil
   if not args.skip_boilers then
     local blist = ps.boilers or {}
@@ -1011,8 +976,6 @@ function S.power(args)
   }
 end
 
---- 电力预算（瓦）：发电机组满载出力，和各电网上用电建筑满载耗电（不算常驻待机耗电）。
---- 蒸汽机受锅炉限制：指挥程序按 min(蒸汽机, 锅炉×2 台蒸汽机) 算。
 local BUDGET_GEN = {
   generator = true, ["solar-panel"] = true, ["burner-generator"] = true,
   ["fusion-generator"] = true, ["lightning-attractor"] = true,
@@ -1089,7 +1052,6 @@ function S.power_budget(args)
         w = proto_num(e.prototype, "get_max_energy_usage", "max_energy_usage", q) * 60
         use_w_cache[qk] = w
       end
-      -- 原型满载耗电不含插件：装了插件的按耗电加成换算（实测加成已截断到 ≥ -80%）
       local cb = safe_get(e, "consumption_bonus")
       local eff_w = (cb and cb ~= 0) and (w * (1 + cb)) or w
       if eff_w > 0 then
@@ -1115,7 +1077,6 @@ function S.power_budget(args)
   if type(sp) == "number" then solar_mult = sp / 100.0 end
   local sm = safe_get(surf, "solar_power_multiplier")
   if type(sm) == "number" and sm > 0 then solar_mult = solar_mult * sm end
-  -- 太阳能按峰值算会虚高：指挥官按板数、蓄电池数和表面日照倍率算全天能恒定供的功率
   local accumulators = surf.count_entities_filtered { type = "accumulator", force = force }
   return { generators = gen, boilers = boilers, heat_exchangers = heat_exchangers, reactors = reactors,
     reactor_w = reactor_w, heating_towers = heating_towers, acid_steam_plants = acid_steam_plants,
@@ -1125,9 +1086,6 @@ function S.power_budget(args)
     by_name = by_name }
 end
 
---- 电网拓扑（只读）：每张电网的电线杆坐标、可用发电机数、缺电用电机器数。
---- 给指挥程序 判断“哪张网有机器却没电、离哪张有电源的网最近”，再拉杆接通（2026-11-27 实机：两网相隔 20 格、工厂 10 小时全黑）。
---- 蒸汽机没负载时发电量为 0，所以电源按“有蒸汽的蒸汽机 / 太阳能等”计数，不看当前发电量。
 local GEN_TYPES = { "generator", "solar-panel", "burner-generator", "electric-energy-interface", "fusion-generator", "lightning-attractor" }
 local USE_TYPES = { "assembling-machine", "furnace", "lab", "inserter", "mining-drill", "radar", "roboport", "beacon",
   "pump", "electric-turret", "rocket-silo", "agricultural-tower" }
@@ -1186,8 +1144,6 @@ function S.pole_networks(args)
   return { networks = out }
 end
 
---- 最近十分钟里最高的一分钟负荷（瓦），只算要靠雷电和蓄电池供的部分：
---- 蓄电池充电不算，太阳能等别的发电机供的扣掉。停电的时段读数偏低，所以取最高的一分钟。
 local FLOW_SAMPLES, FLOW_WINDOW = 300, 30
 local function lightning_load(stats)
   local precision = defines.flow_precision_index.ten_minutes
@@ -1215,8 +1171,6 @@ local function lightning_load(stats)
   return peak / FLOW_WINDOW * 60
 end
 
---- 发电/用电功率（瓦）：取每个电网一根电线杆的统计，五秒精度的最近一个样本。
---- storage = 电网编号：另给这张电网的蓄电池总容量（焦）和雷电负荷（瓦）。
 function S.power_flow(args)
   args = args or {}
   local surf = util.surface(args.surface)
@@ -1236,7 +1190,6 @@ function S.power_flow(args)
       for name, _ in pairs(stats.input_counts) do
         cons = cons + util.flow_count(stats, name, "input", precision)
       end
-      -- get_flow_count 对电网返回每 tick 焦耳的平均值，乘 60 得瓦
       local row = { id = nid, production_w = prod * 60, consumption_w = cons * 60 }
       if nid == args.storage then
         local joules = 0
@@ -1250,7 +1203,6 @@ function S.power_flow(args)
     end
   end
   local res = { networks = out }
-  -- at = {x, y}：那根杆子在哪张电网上、这张网有没有发过电（有发电机接着；刚建、没接电站的总线电网是 false）
   if args.at then
     local p = surf.find_entities_filtered { position = util.pos(args.at), radius = 1.5, force = force,
       type = "electric-pole", limit = 1 }[1]
@@ -1268,7 +1220,6 @@ function S.power_flow(args)
 end
 
 ---------------------------------------------------------------------------
--- 产量统计：每分钟产出/消耗
 ---------------------------------------------------------------------------
 
 function S.production(args)
@@ -1294,7 +1245,6 @@ function S.production(args)
 end
 
 ---------------------------------------------------------------------------
--- 总线饱和度：指挥程序给出每条轨道的若干采样位置
 ---------------------------------------------------------------------------
 
 function S.belt_saturation(args)
@@ -1330,7 +1280,6 @@ function S.belt_saturation(args)
 end
 
 ---------------------------------------------------------------------------
--- 科研
 ---------------------------------------------------------------------------
 
 function S.research()
@@ -1369,7 +1318,6 @@ end
 
 local RESEARCH_SUPPLY_LAB_LIMIT = 256
 
---- 科研科技包的即时库存、近期供给和实验室缺料。
 function S.research_supply(args)
   local surf, force = util.surface(args.surface), util.force()
   local tech = force.current_research
@@ -1458,7 +1406,6 @@ function S.research_supply(args)
 end
 
 ---------------------------------------------------------------------------
--- 原型导出（供指挥程序的求解器用真实数据，兼容 MachineSpeedMultiplier 等改速度的 Mod）
 ---------------------------------------------------------------------------
 
 local function surface_conds_list(proto)
@@ -1510,7 +1457,6 @@ local function export_recipes(force, names)
     for _, p in ipairs(r.products) do
       local amount = p.amount
       if amount == nil then amount = ((p.amount_min or 0) + (p.amount_max or 0)) / 2 end
-      -- 2.1.24 实测：uranium-processing 等互斥概率配方用 shared_probability {min, max}，p.probability 为 nil
       local prob = p.probability
       if prob == nil then
         prob = p.independent_probability or 1
@@ -1560,7 +1506,6 @@ local function proto_size(p)
   return { p.tile_width, p.tile_height }
 end
 
---- 插件槽数和允许的效果（品质不管）
 local function module_info(p, out)
   local n = safe_get(p, "module_inventory_size")
   out.slots = n or 0
@@ -1865,7 +1810,6 @@ local function export_resources()
   return out
 end
 
--- 科技树：是否已研究、前置、解锁的配方、研究成本（每单位科技包与秒数）、触发式科技的触发类型
 local function export_technologies(force, names, include_disabled)
   local out = {}
   local function one(t)
@@ -2018,17 +1962,15 @@ function S.export_prototypes(args)
       manual_mining = force.manual_mining_speed_modifier,
     }
   end
-  error("未知的原型类别 " .. tostring(kind))
+  error("Unknown prototype type " .. tostring(kind))
 end
 
 ---------------------------------------------------------------------------
--- 存量工厂感知 1：现有产能审计
 ---------------------------------------------------------------------------
 
 local AUDIT_TYPES = { "assembling-machine", "furnace", "mining-drill", "rocket-silo" }
 
 ---------------------------------------------------------------------------
--- 插件补装目标：AI 登记过、有插件槽的机器，带当前插件和状态（指挥程序多次采样判断缺料/堵料）
 ---------------------------------------------------------------------------
 
 local MODULE_TARGET_TYPES = { "assembling-machine", "furnace", "mining-drill", "lab" }
@@ -2038,7 +1980,6 @@ local function ai_built(e)
   return un and storage.ai_built and storage.ai_built[un] ~= nil
 end
 
---- 解析熔炉 previous_recipe（Factorio 2.0/2.1 中 pr.name 为 LuaRecipePrototype userdata，不可直接索引 prototypes.recipe）
 local function resolve_recipe_proto(pr)
   if not pr then return nil end
   local rn = (type(pr) == "table") and pr.name or pr
@@ -2196,9 +2137,6 @@ function S.module_targets(args)
   return { targets = out, tick = game.tick, mining_productivity = force.mining_drill_productivity_bonus }
 end
 
---- 总线车道实测余量用（server/lane_audit.py）：给几个外框（AI 产线模块），返回每个框里每种固体产物的
---- 产能（件/秒，含速度/产能加成）和按状态分的产能：w 满速干活、b 出料堵、s 缺料、o 其他（缺电、没配方等）。
---- 出料堵的那部分产能就是下游没要走的，也就是这条车道上真正还能分出去的量。
 function S.machine_flow(args)
   args = args or {}
   local surf = util.surface(args.surface)
@@ -2313,7 +2251,6 @@ function S.audit_existing_factory(args)
       rec.status[sn] = (rec.status[sn] or 0) + 1
     end
   end
-  -- 余量表：理论产出 - 理论消耗（每秒）
   local balance = {}
   for name, it in pairs(items) do
     balance[name] = { prod = util.round(it.prod, 2), cons = util.round(it.cons, 2), net = util.round(it.prod - it.cons, 2) }
@@ -2323,7 +2260,6 @@ function S.audit_existing_factory(args)
 end
 
 ---------------------------------------------------------------------------
--- 存量工厂感知 2：取料点发现（传送带、箱子、储液罐、物流网，加上人类标注的 TAP 标签）
 ---------------------------------------------------------------------------
 
 function S.find_supply_points(args)
@@ -2395,7 +2331,6 @@ function S.find_supply_points(args)
   local res = {}
   for i = 1, math.min(limit, #out) do res[i] = out[i] end
 
-  -- 物流网络库存
   local networks = {}
   local nets = force.logistic_networks[surf.name]
   if nets then
@@ -2406,7 +2341,6 @@ function S.find_supply_points(args)
       end
     end
   end
-  -- 人类 TAP 标签优先
   local tags = S.read_map_tags(args)
   local taps = {}
   for _, t in ipairs(tags.taps) do
@@ -2416,12 +2350,6 @@ function S.find_supply_points(args)
 end
 
 ---------------------------------------------------------------------------
--- 存量工厂感知 3：地图协作标签
---   [AI_ZONE]          以标签为中心的默认尺寸施工区
---   [AI_ZONE:WxH]      以标签为中心、宽 W 高 H 的施工区
---   [AI_ZONE:名字]     同名标签两个为一组，作为矩形对角
---   [NO_AI] / [NO_AI:WxH]   禁止 AI 施工区
---   [TAP:物品名]       人类指定的取料口
 ---------------------------------------------------------------------------
 
 local function parse_size(s)
@@ -2474,13 +2402,12 @@ function S.read_map_tags(args)
         center = { x = (a.x + b.x) / 2, y = (a.y + b.y) / 2 }, name = name,
       }
     else
-      other[#other + 1] = { text = "[AI_ZONE:" .. name .. "] 只有一个角", pos = list[1] }
+      other[#other + 1] = { text = "[AI_ZONE:" .. name .. "] needs a second corner", pos = list[1] }
     end
   end
   return { zones = zones, no_ai = no_zones, taps = taps, unparsed = other }
 end
 
---- 查询区域内友方实体的坐标与燃料/进料/出料/箱子库存（燃烧时代自举与开荒状态感知用）
 function S.inspect_entities(args)
   args = args or {}
   local surf = util.surface(args.surface)

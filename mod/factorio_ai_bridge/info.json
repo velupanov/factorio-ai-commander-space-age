@@ -1,10 +1,13 @@
 {
   "name": "factorio_ai_bridge",
-  "version": "0.2.10",
+  "version": "0.3.0",
   "title": "Factorio AI Bridge",
-  "author": "saudademjj",
-  "homepage": "https://github.com/saudademjj/factorio-ai-commander-space-age",
+  "author": "Vladislav Lupanov",
+  "homepage": "https://github.com/velupanov/factorio-ai-commander-space-age/tree/windows-single-player",
   "factorio_version": "2.1",
-  "dependencies": ["base >= 2.0.0", "? space-age"],
-  "description": "AI engineer teammate bridge for Factorio 2.1 (Vanilla + Space Age): opt-in single-player UDP, RCON RPC, non-destructive construction queue (ghost, zero-cheat character, or sandbox), multi-planet and space platform sensing, defense, and terrain automation."
+  "dependencies": [
+    "base >= 2.0.0",
+    "? space-age"
+  ],
+  "description": "Chat with an engineer who follows you, gathers supplies, crafts and builds in single player. Type /fai-link and open Engineer."
 }

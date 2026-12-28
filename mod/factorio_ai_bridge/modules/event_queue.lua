@@ -1,5 +1,3 @@
--- 环形事件队列：科研完成、受袭（同区域 30 秒防抖合并）、缺电、任务完成、玩家 @ai 聊天等。
--- 外部通过 poll_events 一次性拉取并清空；所有状态都在 storage.event_queue 中。
 
 local util = require("modules.util")
 
@@ -8,17 +6,17 @@ local Q = {}
 Q.PRIO_LOW = 0
 Q.PRIO_NORMAL = 1
 Q.PRIO_HIGH = 2
-Q.PRIO_CHAT = 3 -- 玩家聊天唤醒，最高优先级
+Q.PRIO_CHAT = 3
 
 function Q.init()
   storage.event_queue = storage.event_queue or {
     buf = {},        -- seq -> event
-    first = 1,       -- 队首 seq
-    last = 0,        -- 队尾 seq
-    count = 0,       -- 队列内实际非空事件数
-    dropped = 0,     -- 溢出丢弃计数
+    first = 1,
+    last = 0,
+    count = 0,
+    dropped = 0,
     cooldown = {},   -- key -> { until_tick, seq, suppressed }
-    max_prio = 0,    -- 队列中最高优先级（用于外部快速判断是否需要唤醒）
+    max_prio = 0,
   }
   local s = storage.event_queue
   if s.count == nil then
@@ -50,9 +48,6 @@ local function recompute_max_prio()
   s.max_prio = m
 end
 
---- 写入事件。
---- opts.key + opts.cooldown：冷却期内同 key 事件合并到已入队事件（count+1），已被取走则累计 suppressed。
---- opts.prio：优先级。
 function Q.push(etype, data, opts)
   local s = q()
   local tick = game.tick
@@ -85,7 +80,6 @@ function Q.push(etype, data, opts)
   s.count = count() + 1
   if ev.prio > s.max_prio then s.max_prio = ev.prio end
 
-  -- 环形：超过容量丢弃最旧的最低优先级事件（跳过 nil 空洞，尽量保留玩家聊天等高优事件）
   local cap = storage.config.max_events
   local need_recompute = false
   while s.count > cap do
@@ -112,7 +106,6 @@ function Q.push(etype, data, opts)
   return seq
 end
 
---- 取出最多 max 条事件（先按优先级、再按时间），并从队列中清除。
 function Q.pull(max, peek)
   local s = q()
   local out = {}
@@ -135,7 +128,6 @@ function Q.pull(max, peek)
         s.count = math.max(0, count() - 1)
       end
     end
-    -- 压缩队首
     while s.first <= s.last and s.buf[s.first] == nil do s.first = s.first + 1 end
     if s.first > s.last then s.first = s.last + 1; s.count = 0 end
     s.dropped = 0
@@ -148,13 +140,11 @@ function Q.pull(max, peek)
   return { events = taken, remaining = remaining, dropped = dropped }
 end
 
---- 轻量摘要：外部 200ms 轮询只调用这个，避免传输事件正文。
 function Q.summary()
   local s = q()
   return { pending = count(), last_seq = s.last, max_prio = s.max_prio, dropped = s.dropped }
 end
 
---- 清理过期冷却记录（on_nth_tick 调用）
 function Q.gc()
   local s = q()
   local tick = game.tick
@@ -164,7 +154,6 @@ function Q.gc()
 end
 
 ---------------------------------------------------------------------------
--- 游戏事件处理
 ---------------------------------------------------------------------------
 
 function Q.on_research_finished(e)
@@ -193,16 +182,13 @@ function Q.on_entity_damaged(e, agent_id)
   if not (ent and ent.valid) then return end
   local fname = ent.force.name
   if fname ~= storage.config.force then return end
-  -- 友军伤害（自己阵营造成）不算受袭
   if e.force and e.force.name == fname then return end
-  -- 零伤害（被护甲/抗性全挡）与开局飞船残骸（crash-site-*，自带起火受损）不算受袭，避免误报唤醒大模型
   if (e.final_damage_amount or 0) <= 0 then return end
   if string.sub(ent.name, 1, 11) == "crash-site-" then return end
   local p = ent.position
   local key = "attack:" .. ent.surface.index .. ":" .. math.floor(p.x / 64) .. ":" .. math.floor(p.y / 64)
   local cs = storage.event_queue.cooldown[key]
   if cs and game.tick < cs.until_tick then
-    -- 冷却期内只做极轻的合并，避免高频伤害事件拖慢 UPS
     local ev = storage.event_queue.buf[cs.seq]
     if ev then
       ev.count = ev.count + 1
@@ -247,7 +233,6 @@ function Q.on_entity_died(e)
   })
 end
 
---- 玩家聊天：以 "@ai " 或 "!ai " 开头的消息以最高优先级入队。
 function Q.on_console_chat(e)
   local msg = e.message
   if type(msg) ~= "string" then return end
@@ -263,16 +248,14 @@ function Q.on_console_chat(e)
     data.pos = { x = util.round(p.x, 1), y = util.round(p.y, 1) }
     data.surface = player.surface.name
   else
-    -- 专用服务器控制台 / RCON 发出的聊天：没有玩家和位置
     data.player = "<server>"
   end
   Q.push("player_chat", data, { prio = Q.PRIO_CHAT })
   if storage.config.chat_ack then
-    game.print({ "", storage.config.chat_prefix, " 收到 ", data.player, " 的需求，正在规划……" }, { color = storage.config.chat_color })
+    game.print({ "", storage.config.chat_prefix, " Received ", data.player, ". Planning..." }, { color = storage.config.chat_color })
   end
 end
 
---- 电力满足率告警（由 control.lua 每 5 秒调用，scanner 负责估算）
 function Q.check_power(power)
   local threshold = storage.config.power_threshold
   for _, net in ipairs(power.networks) do
@@ -288,7 +271,6 @@ function Q.check_power(power)
   end
 end
 
---- 清除 0-实验室负缓存（新建 lab / biolab 或切换地表时立即解除抑制）
 function Q.invalidate_research_idle_nolab(surface_index)
   local s = q()
   if not (s and s.cooldown) then return end
@@ -304,7 +286,6 @@ function Q.invalidate_research_idle_nolab(surface_index)
   end
 end
 
---- 科研队列为空且存在实验室时提醒（冷却 5 分钟）
 function Q.check_research_idle()
   local force = util.force()
   if force.current_research then return end

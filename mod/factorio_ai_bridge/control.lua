@@ -1,12 +1,6 @@
--- factorio_ai_bridge 入口：注册 remote 接口、/fai 命令、事件与 on_tick 调度。
 --
--- 外部（RCON）调用方式：
 --   /silent-command remote.call("factorio_ai_bridge", "dispatch", [==[{"rid":"..","cmd":"..","args":{..}}]==])
---   或  /fai {"rid":"..","cmd":"..","args":{..}}   （Mod 自带命令，不触发“Lua 命令禁用成就”）
--- Lua 端处理后用 rcon.print(helpers.table_to_json(resp)) 同步返回。
 --
--- 多人联机：RCON 命令会作为输入动作在所有联机端确定性执行；本 Mod 不使用 math.random、
--- 不在模块局部保存跨 tick 状态，不读 game.player（RCON 下为 nil），所有状态都在 storage。
 
 local util = require("modules.util")
 local Q = require("modules.event_queue")
@@ -25,7 +19,6 @@ local MOD_NAME = "factorio_ai_bridge"
 local PROTOCOL = 1
 
 ---------------------------------------------------------------------------
--- 初始化与迁移（storage.config 归属 L0 util，storage.rpc / storage.welcomed 归属 control）
 ---------------------------------------------------------------------------
 
 local function init_storage(is_fresh_init)
@@ -41,6 +34,15 @@ local function init_storage(is_fresh_init)
   Q.init()
   B.init()
   A.init()
+  -- Old saves can carry the previous localized prefix and a persistent render label.
+  if storage.config.chat_prefix:find("[\228-\233][\128-\191][\128-\191]") then
+    storage.config.chat_prefix = "[Engineer]"
+  end
+  if not is_fresh_init then A.on_setting_changed("fai-chat-prefix") end
+  local main = storage.agents.main
+  if main and main.name and main.name:find("[\228-\233][\128-\191][\128-\191]") then
+    A.command({id="main",action="rename",params={name="Engineer"}})
+  end
 end
 
 script.on_init(function() init_storage(true) end)
@@ -55,7 +57,7 @@ script.on_event(defines.events.on_runtime_mod_setting_changed, function(e)
       if cur_mode ~= prev_mode then
         local cfg = util.cfg() or util.DEFAULT_CONFIG
         game.print(
-          (cfg.chat_prefix or "[AI 工程师]") .. " 建造模式已切换为 " .. cur_mode .. "（新下发施工立即生效）",
+          (cfg.chat_prefix or "[Engineer]") .. " Build mode changed to " .. cur_mode .. " for new orders.",
           { color = cfg.chat_color or { r = 0.35, g = 0.85, b = 1, a = 1 } }
         )
       end
@@ -65,11 +67,10 @@ script.on_event(defines.events.on_runtime_mod_setting_changed, function(e)
 end)
 
 ---------------------------------------------------------------------------
--- 命令处理
 ---------------------------------------------------------------------------
 
 local function chat_reply(message)
-  if type(message) ~= "string" or message == "" then error("消息为空") end
+  if type(message) ~= "string" or message == "" then error("Empty message") end
   if #message > 1000 then message = string.sub(message, 1, 1000) .. "…" end
   local cfg = util.cfg()
   for line in string.gmatch(message, "[^\n]+") do
@@ -78,12 +79,10 @@ local function chat_reply(message)
   return { sent = true }
 end
 
---- 即时完成研究（连同未研究的前置，触发式科技也算）：纵深防御门禁，
---- 仅在 Mod 配置显式开启 allow_cheats 或 instant_research 时放行（不再凭 build_mode=instant 或参数放行）。
 local function research_now(args)
   local cfg = util.cfg() or {}
   if not (cfg.allow_cheats == true or cfg.instant_research == true) then
-    error("即时研究已关闭（需开启 allow_cheats 或 config.instant_research=true）")
+    error("Instant research is disabled.")
   end
   local force = util.force()
   local done = {}
@@ -100,7 +99,6 @@ end
 
 local RESEARCH_QUEUE_MAX = 7
 
--- 拓扑序收集 name 未完成的前置（不含 name 本身）；触发型/禁用前置单独列出
 local function research_chain(force, name)
   local visited, chain, trigger_prereqs, disabled_prereqs = {}, {}, {}, {}
   local function collect(t)
@@ -130,7 +128,6 @@ local function research_chain(force, name)
   return chain, trigger_prereqs, disabled_prereqs
 end
 
--- 研究目标：队列（上限 7）放不下整条前置链时记下目标，每完成一项科技再按依赖顺序补队
 local function remember_research_goal(name, first)
   local goals = {}
   if first then goals[1] = name end
@@ -172,7 +169,6 @@ local function top_up_research_goals(force)
   storage.research_goals = keep
 end
 
--- 研究状态附带尚未排进队列的研究目标（研究目标由本文件独占读写）
 local function research_state()
   local state = S.research()
   local goals = storage.research_goals
@@ -188,19 +184,18 @@ local function set_research(args)
   local force = util.force()
   local name = args.tech
   local tech = force.technologies[name]
-  if not tech then error("不存在的科技 " .. tostring(name)) end
+  if not tech then error("Unknown technology " .. tostring(name)) end
   if tech.researched then
-    -- 已完成的科技不是错误：计划生成后科技可能已研究完，直接返回当前研究状态
     local state = research_state()
     state.already_researched = name
     return state
   end
-  if not tech.enabled then error("科技不可研究: " .. name) end
+  if not tech.enabled then error("Cannot research " .. name) end
   local trigger = util.try_get(tech.prototype, "research_trigger")
   if trigger then
-    local message = "科技 " .. name .. " 需要游戏动作触发（" .. trigger.type .. "）"
+    local message = "Technology " .. name .. " requires a gameplay trigger (" .. trigger.type .. ")"
     if name == "oil-processing" and trigger.type == "mine-entity" then
-      message = message .. "。请规划原油产线（product=crude-oil, mine=true），建抽油机并完成首次采油。"
+      message = message .. ". Plan an oil line, build a pumpjack and extract crude oil."
     end
     error(message)
   end
@@ -220,17 +215,15 @@ local function set_research(args)
   local best_effort = args.best_effort == true
   if #disabled_prereqs > 0 then
     if best_effort then return research_state() end
-    error("科技 " .. name .. " 存在不可研究的前置科技：" .. table.concat(disabled_prereqs, ", "))
+    error("Technology " .. name .. " has unavailable prerequisites: " .. table.concat(disabled_prereqs, ", "))
   end
   if #trigger_prereqs > 0 then
     if best_effort then return research_state() end
-    error("科技 " .. name .. " 的前置科技需要先完成游戏动作触发：" .. table.concat(trigger_prereqs, ", "))
+    error("Technology " .. name .. " requires gameplay triggers first: " .. table.concat(trigger_prereqs, ", "))
   end
 
-  -- 放不下的部分记成研究目标，研究完成事件里自动补队，不再报队列已满
   local auto_prereqs, deferred = {}, false
   if mode == "replace" then
-    -- 换掉整个队列时，之前记下的研究目标也一并作废
     storage.research_goals = {}
     local q = {}
     for _, pn in ipairs(chain) do
@@ -267,7 +260,6 @@ local function set_research(args)
       end
     end
     force.research_queue = front
-    -- 被挤出队列的科技记成研究目标，之后补回队列，不会丢
     for _, tn in ipairs(pushed_out) do remember_research_goal(tn, false) end
   else
     local to_add = {}
@@ -287,7 +279,6 @@ local function set_research(args)
   end
   if deferred then
     remember_research_goal(name, mode ~= "append")
-    -- 只报这次真正排进队列的前置，其余的留给研究目标补队
     local now, kept = {}, {}
     for _, t in pairs(force.research_queue or {}) do now[t.name] = true end
     for _, pn in ipairs(auto_prereqs) do
@@ -442,7 +433,7 @@ local handlers = {
     if job and job.mode == "character" and (job.state == "blocked" or job.state == "cancelled") then
       local aid = job.agent_id or "main"
       if not A.exists(aid) then
-        error("AI 工程师不存在: " .. tostring(aid) .. "（先调用 spawn_ai_engineer）")
+        error("Engineer " .. tostring(aid) .. " (use spawn_ai_engineer first)")
       end
     end
     local res, agent_id, task = B.resume(a.id)
@@ -519,7 +510,6 @@ local handlers = {
 companion.register(handlers)
 
 ---------------------------------------------------------------------------
--- 分发：JSON 进，JSON 出；rid 幂等缓存；大请求分片上传、大响应分片下载
 ---------------------------------------------------------------------------
 
 local dispatch_raw
@@ -559,11 +549,10 @@ local function special(req)
   if req.cmd == "chunk_commit" then
     local box = rpc.inbox[a.uid]
     if not box then
-      -- 已提交过：rid 缓存里有内层响应时直接返回
-      return encode { ok = false, rid = req.rid, tick = game.tick, err = "分片不存在或已提交: " .. tostring(a.uid) }
+      return encode { ok = false, rid = req.rid, tick = game.tick, err = "Missing or already submitted chunk: " .. tostring(a.uid) }
     end
     if box.got ~= box.n then
-      return encode { ok = false, rid = req.rid, tick = game.tick, err = "分片不完整 " .. box.got .. "/" .. box.n }
+      return encode { ok = false, rid = req.rid, tick = game.tick, err = "Incomplete chunk " .. box.got .. "/" .. box.n }
     end
     rpc.inbox[a.uid] = nil
     local out = dispatch_raw(table.concat(box.parts))
@@ -572,12 +561,12 @@ local function special(req)
   end
   if req.cmd == "chunk_get" then
     local ob = rpc.outbox[a.id]
-    if not ob then error("响应分片不存在: " .. tostring(a.id)) end
+    if not ob then error("Missing response chunk: " .. tostring(a.id)) end
     local part = ob.parts[a.i]
-    if not part then error("响应分片序号越界: " .. tostring(a.i) .. "/" .. #ob.parts) end
+    if not part then error("Invalid response index: " .. tostring(a.i) .. "/" .. #ob.parts) end
     if a.i == #ob.parts then rpc.outbox[a.id] = nil end
-    cache_put(req.rid, part) -- 最后一片删除后重试也能拿到
-    return part -- 原样文本，不再包 JSON
+    cache_put(req.rid, part)
+    return part
   end
   return nil
 end
@@ -585,7 +574,7 @@ end
 dispatch_raw = function(json)
   local okp, req = pcall(helpers.json_to_table, json or "")
   if not okp or type(req) ~= "table" then
-    return encode { ok = false, err = "JSON 解析失败", tick = game.tick }
+    return encode { ok = false, err = "Invalid JSON", tick = game.tick }
   end
   local rid = req.rid
   if rid and storage.rpc.cache[rid] then return storage.rpc.cache[rid] end
@@ -597,7 +586,7 @@ dispatch_raw = function(json)
   local h = handlers[req.cmd]
   local out
   if not h then
-    out = encode { ok = false, rid = rid, tick = game.tick, err = "未知命令 " .. tostring(req.cmd) }
+    out = encode { ok = false, rid = rid, tick = game.tick, err = "Unknown command " .. tostring(req.cmd) }
   else
     local call_args = req.args or {}
     if req.cmd == "scan_area" and not call_args.belt_items then
@@ -623,7 +612,6 @@ dispatch_raw = function(json)
     local parts, i, n = {}, 1, #out
     while i <= n do
       local j = math.min(i + limit - 1, n)
-      -- 不在 UTF-8 多字节字符中间切开：下一字节是续字节（0x80-0xBF）就往前退
       while j < n and j > i do
         local b = string.byte(out, j + 1)
         if b < 0x80 or b >= 0xC0 then break end
@@ -642,7 +630,6 @@ dispatch_raw = function(json)
 end
 
 ---------------------------------------------------------------------------
--- remote 接口与命令
 ---------------------------------------------------------------------------
 
 remote.add_interface(MOD_NAME, {
@@ -668,11 +655,11 @@ remote.add_interface(MOD_NAME, {
   end,
 })
 
-commands.add_command("fai", "Factorio AI Bridge：/fai <JSON 请求>（仅管理员 / RCON）", function(cmd)
+commands.add_command("fai", "Factorio AI Bridge /fai <JSON request> (admin or RCON)", function(cmd)
   if cmd.player_index then
     local pl = game.get_player(cmd.player_index)
     if not (pl and pl.admin) then
-      if pl then pl.print("只有管理员可以使用 /fai") end
+      if pl then pl.print("Only administrators can use /fai.") end
       return
     end
     local out = dispatch_raw(cmd.parameter)
@@ -685,7 +672,7 @@ end)
 
 local function print_to_caller(cmd, msg)
   local cfg = util.cfg()
-  local prefix = (cfg and cfg.chat_prefix) or "[AI 工程师]"
+  local prefix = (cfg and cfg.chat_prefix) or "[Engineer]"
   local color = (cfg and cfg.chat_color) or { r = 0.35, g = 0.85, b = 1, a = 1 }
   if cmd.player_index then
     local pl = game.get_player(cmd.player_index)
@@ -695,7 +682,7 @@ local function print_to_caller(cmd, msg)
   end
 end
 
-commands.add_command("fai-status", "查看 Factorio AI Bridge 运行状态、AI 角色与施工任务", function(cmd)
+commands.add_command("fai-status", "Show engineer and construction status", function(cmd)
   local mod_v = script.active_mods[MOD_NAME] or "?"
   local sa_tag = script.active_mods["space-age"] and "Space Age" or "Vanilla"
   local cfg = util.cfg() or util.DEFAULT_CONFIG
@@ -706,7 +693,7 @@ commands.add_command("fai-status", "查看 Factorio AI Bridge 运行状态、AI 
     if j.state == "running" then running = running + 1
     elseif j.state == "blocked" then blocked = blocked + 1 end
   end
-  local a_desc = "未生成"
+  local a_desc = "absent"
   if #agents > 0 then
     local parts = {}
     for _, a in ipairs(agents) do
@@ -716,24 +703,24 @@ commands.add_command("fai-status", "查看 Factorio AI Bridge 运行状态、AI 
     a_desc = table.concat(parts, ", ")
   end
   print_to_caller(cmd, string.format(
-    "Mod %s (%s) | 模式=%s | 安全边距=%d格 | 角色=%s | 施工中=%d 缺料=%d | 待取事件=%d",
+    "Mod %s (%s) / mode=%s / margin=%d tiles / agent=%s / active=%d blocked=%d / events=%d",
     mod_v, sa_tag, util.effective_build_mode(), tonumber(cfg.human_margin) or 2,
     a_desc, running, blocked, (Q.summary().pending or 0)
   ))
 end)
 
-commands.add_command("fai-mode", "查看或切换 AI 建造模式：/fai-mode [ghost|character|character_free|instant]", function(cmd)
+commands.add_command("fai-mode", "Switch construction mode with /fai-mode [ghost, character, character_free, instant]", function(cmd)
   local param = cmd.parameter and string.match(cmd.parameter, "^%s*(.-)%s*$") or ""
   if param == "" then
     local cfg = util.cfg() or util.DEFAULT_CONFIG
-    local src = cfg.build_mode_from_game and "游戏内设置" or "启动器 / config.toml"
-    print_to_caller(cmd, "当前建造模式=" .. util.effective_build_mode() .. "（来源：" .. src .. "）。切换用法：/fai-mode ghost | character | character_free | instant")
+    local src = cfg.build_mode_from_game and "in-game settings" or "launcher / config.toml"
+    print_to_caller(cmd, "Current build mode = " .. util.effective_build_mode() .. " (from " .. src .. "). Use /fai-mode ghost, character, character_free or instant")
     return
   end
   if cmd.player_index then
     local pl = game.get_player(cmd.player_index)
     if pl and not pl.admin then
-      print_to_caller(cmd, "仅服务器管理员可以切换建造模式。")
+      print_to_caller(cmd, "Only administrators can switch construction modes.")
       return
     end
   end
@@ -744,19 +731,19 @@ commands.add_command("fai-mode", "查看或切换 AI 建造模式：/fai-mode [g
   end
   local cfg = util.cfg() or util.DEFAULT_CONFIG
   game.print(
-    (cfg.chat_prefix or "[AI 工程师]") .. " 建造模式已切换为 " .. res.effective_build_mode .. "（新下发施工立即生效）",
+    (cfg.chat_prefix or "[Engineer]") .. " Build mode changed to " .. res.effective_build_mode .. " for new orders.",
     { color = cfg.chat_color or { r = 0.35, g = 0.85, b = 1, a = 1 } }
   )
 end)
 
-commands.add_command("fai-help", "查看 Factorio AI Bridge 快速上手指引与地图标记用法", function(cmd)
+commands.add_command("fai-help", "Show setup and map tags", function(cmd)
   if not game.is_multiplayer() then
-    print_to_caller(cmd, "Start with --enable-lua-udp 27200 and run FactoryBridge. Use /fai-link, /fai-ask help, /fai-approve CODE or /fai-cancel, and /fai-unlink.")
+    print_to_caller(cmd, "Start with --enable-lua-udp 27200 and run FactoryBridge. Use /fai-link, /fai-chat, /fai-approve or /fai-cancel, and /fai-unlink.")
     return
   end
-  print_to_caller(cmd, "快速上手：Windows 双击 fai-launcher.exe，或在终端运行 `fai setup` / `fai doctor`。")
-  print_to_caller(cmd, "常用命令：/fai-status 查看状态；/fai-mode [ghost|character|character_free|instant] 实时切换建造模式；也可在 设置 → Mod 设置 → 地图 调整。")
-  print_to_caller(cmd, "地图标记：[AI_ZONE] 指定 AI 建厂区 | [NO_AI] 划出禁建区 | [TAP:iron-plate] 分享玩家产线给 AI 复用。")
+  print_to_caller(cmd, "Start the launcher or run fai setup and fai doctor.")
+  print_to_caller(cmd, "Use /fai-status for status or /fai-mode to change construction mode.")
+  print_to_caller(cmd, "Map tags [AI_ZONE] for building, [NO_AI] for exclusions and [TAP:iron-plate] for a shared line.")
 end)
 
 script.on_event(defines.events.on_player_joined_game, function(e)
@@ -773,18 +760,17 @@ script.on_event(defines.events.on_player_joined_game, function(e)
   if pl and pl.valid then
     local mod_v = script.active_mods[MOD_NAME] or "0.2.0"
     local cfg = util.cfg()
-    local prefix = (cfg and cfg.chat_prefix) or "[AI 工程师]"
+    local prefix = (cfg and cfg.chat_prefix) or "[Engineer]"
     local color = (cfg and cfg.chat_color) or { r = 0.35, g = 0.85, b = 1, a = 1 }
     if not game.is_multiplayer() then
       pl.print("AI Bridge " .. mod_v .. " ready. Use /fai-link for the local companion or /fai-help for setup.", { color = color })
       return
     end
-    pl.print(prefix .. " Mod " .. mod_v .. " 已就绪 — 输入 /fai-help 查看上手指引，/fai-status 查看状态（地图标记支持 [AI_ZONE] / [NO_AI] / [TAP:物品]）", { color = color })
+    pl.print(prefix .. " Mod " .. mod_v .. " ready. See /fai-help for setup and /fai-status for progress.", { color = color })
   end
 end)
 
 ---------------------------------------------------------------------------
--- 事件
 ---------------------------------------------------------------------------
 
 script.on_event(defines.events.on_tick, function()
@@ -848,7 +834,6 @@ end)
 script.on_nth_tick(1800, function(e)
   local rpc = storage.rpc
   local last_dmg = rpc and rpc.last_damage_tick
-  -- 平时与 DF.tick 内部 7200 tick 事件冷却对齐（每 2 游戏分钟巡检一次），近期受袭时立即恢复每 1800 tick 巡检
   if e.tick % 7200 == 0 or (last_dmg and e.tick - last_dmg <= 7200) then
     DF.tick()
   end
@@ -864,9 +849,6 @@ script.on_nth_tick(60, function(e)
     if ok then Q.check_power(power); companion.alert(power) end
     pcall(Q.check_research_idle)
   end
-  -- 孤儿施工任务看门狗（每 10 秒）：任务还是 running，但没有任何工程师的队列挂着它（被 control_agent clear 清掉、
-  -- 读档或其他中断），就重新排回登记的工程师队尾；否则 execute_plan 会永远等下去
-  -- （2026-11-27 实机第 4 局：5 个任务 running 0 进度、角色 IDLE 停了 10 个小时）
   if e.tick % 600 == 0 and (not storage.rpc or storage.rpc.has_agents ~= false) then
     pcall(function()
       for _, j in ipairs(B.running_character_jobs()) do
@@ -907,7 +889,6 @@ if script.active_mods["space-age"] then
 end
 
 script.on_event(defines.events.on_research_finished, function(e)
-  -- 先补队，事件里报的就是补队后的队列
   if e.research and e.research.valid and e.research.force.name == util.cfg().force then
     top_up_research_goals(e.research.force)
   end

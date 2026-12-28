@@ -53,13 +53,13 @@ func TestRetryAndPull(t *testing.T) {
 					got <- "invalid pull"
 					return
 				}
-				local.WriteToUDP([]byte(fmt.Sprintf("FC1 %s 2 2\n\"data\":\"工厂\"}", id)), addr)
+				local.WriteToUDP([]byte(fmt.Sprintf("FC1 %s 2 2\n\"data\":\"⚙\"}", id)), addr)
 			}
 		}
 		got <- ""
 	}()
 	reply, err := callGame(game, []byte("{}"), 120*time.Millisecond)
-	if err != nil || string(reply) != "{\"ok\":true,\"data\":\"工厂\"}" {
+	if err != nil || string(reply) != "{\"ok\":true,\"data\":\"⚙\"}" {
 		t.Fatalf("bad reply %s (%v)", reply, err)
 	}
 	if failure := <-got; failure != "" {

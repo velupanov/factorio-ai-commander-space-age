@@ -1,9 +1,3 @@
--- 建造器：批量实体 / 虚影放置、碰撞校验、自然障碍清理（只清树和岩石）、人类建筑保护边距。
--- 三种模式：
---   instant   直接生成实体（沙盒/测试），按每 tick 预算分批
---   ghost     放置建造虚影，自然障碍标记拆除，交给工程机器人
---   character 交给 AI 工程师角色逐个走过去、消耗背包物品放置（见 agent_controller）
--- 所有任务状态在 storage.jobs；不在模块局部保存任何可变状态。
 
 local util = require("modules.util")
 local Q = require("modules.event_queue")
@@ -20,7 +14,7 @@ function B.share_bus_splitters(args)
         and entity.direction == spec.direction and B.is_ai_built(entity)
         and not entity.splitter_filter and (entity.splitter_output_priority == "right"
           or entity.splitter_output_priority == "none")) then
-      error("分流器配置与登记不一致，未调整出料优先级")
+      error("Splitter registration mismatch. Priority unchanged.")
     end
     splitters[#splitters + 1] = entity
   end
@@ -91,8 +85,8 @@ function B.init()
   storage.job_order = storage.job_order or {}
   storage.next_job_id = storage.next_job_id or 1
   storage.ai_built = storage.ai_built or {}       -- unit_number -> job_id
-  storage.ai_built_pos = storage.ai_built_pos or {} -- "surf_idx:名字@x,y" -> job_id（无 unit_number 的实体）
-  storage.ai_upgrade = storage.ai_upgrade or {}   -- "surf_idx:新名字@x,y" -> job_id：ghost 模式标记升级、等机器人换好后认领
+  storage.ai_built_pos = storage.ai_built_pos or {}
+  storage.ai_upgrade = storage.ai_upgrade or {}
   storage.dying_ai_entities = storage.dying_ai_entities or {}
   storage.ai_original_job = storage.ai_original_job or {}
   local ok_s, def_surf = pcall(util.surface)
@@ -102,7 +96,6 @@ function B.init()
 end
 
 ---------------------------------------------------------------------------
--- AI 建筑登记（用于“人类建筑绝对保护”：只有登记过的才算 AI 的）
 ---------------------------------------------------------------------------
 
 function B.register_ai_built(e, job_id, original_job)
@@ -194,7 +187,6 @@ local function resolve_quality(q)
   return q
 end
 
---- 机器人或玩家按 AI 虚影建成的实体：通过虚影标签认领
 function B.on_built_from_ghost(e)
   local tags = e.tags
   if tags and tags.fai_job then B.register_ai_built(e.entity, tags.fai_job, tags.fai_original_job) end
@@ -214,7 +206,6 @@ function B.on_built_from_ghost(e)
   if tags and tags.fai_lc and e.entity and e.entity.valid then
     pcall(B.apply_logistic_condition, e.entity, tags.fai_lc, tags.fai_q)
   end
-  -- 机器人（或玩家）按升级标记换上的新实体：位置和新名字对得上就认领
   local ent = e.entity
   local ups = storage.ai_upgrade
   if ups and ent and ent.valid and next(ups) then
@@ -231,65 +222,64 @@ function B.on_built_from_ghost(e)
 end
 
 ---------------------------------------------------------------------------
--- 实体规格规范化（接受短键以节省 RCON 字节）
 ---------------------------------------------------------------------------
 
 function B.normalize(spec, idx)
   local name = spec.n or spec.name
   if type(name) ~= "string" or not prototypes.entity[name] then
-    error("第 " .. idx .. " 个实体名无效: " .. tostring(name))
+    error("Entity " .. idx .. " has invalid name: " .. tostring(name))
   end
   local x = spec.x or (spec.position and (spec.position.x or spec.position[1]))
   local y = spec.y or (spec.position and (spec.position.y or spec.position[2]))
-  if type(x) ~= "number" or type(y) ~= "number" then error("第 " .. idx .. " 个实体缺少坐标") end
+  if type(x) ~= "number" or type(y) ~= "number" then error("Entity " .. idx .. " needs coordinates") end
   local recipe = spec.r or spec.recipe
-  if recipe and not prototypes.recipe[recipe] then error("第 " .. idx .. " 个实体配方无效: " .. recipe) end
+  if recipe and not prototypes.recipe[recipe] then error("Entity " .. idx .. " has invalid recipe: " .. recipe) end
   local mo = spec.mo
   if mo ~= nil then
-    if type(mo) ~= "table" then error("第 " .. idx .. " 个实体插件列表无效") end
+    if type(mo) ~= "table" then error("Entity " .. idx .. " has invalid module list") end
     for _, m in ipairs(mo) do
       local it = prototypes.item[m]
-      if not (it and it.type == "module") then error("第 " .. idx .. " 个实体插件无效: " .. tostring(m)) end
+      if not (it and it.type == "module") then error("Entity " .. idx .. " has invalid module: " .. tostring(m)) end
     end
     if #mo == 0 then mo = nil end
   end
-  if spec.fill and not mo then error("第 " .. idx .. " 个实体补装插件但没给插件") end
+  if spec.fill and not mo then error("Entity " .. idx .. " needs modules") end
   local mt = spec.mt
   if mt ~= nil then
     if type(mt) ~= "table" or type(mt.i) ~= "string" or not prototypes.item[mt.i] then
-      error("第 " .. idx .. " 个实体限速配置无效")
+      error("Entity " .. idx .. " has invalid rate limit")
     end
     for _, k in ipairs({ "inc", "s", "cap" }) do
-      if type(mt[k]) ~= "number" then error("第 " .. idx .. " 个实体限速配置缺 " .. k) end
+      if type(mt[k]) ~= "number" then error("Entity " .. idx .. " needs rate limit " .. k) end
     end
     for _, k in ipairs({ "b", "c", "a" }) do
       if type(mt[k]) ~= "table" or type(mt[k][1]) ~= "number" or type(mt[k][2]) ~= "number" then
-        error("第 " .. idx .. " 个实体限速配置缺坐标 " .. k)
+        error("Entity " .. idx .. " needs coordinates for " .. k)
       end
     end
   end
   local am = spec.am
   if am ~= nil then
     if type(am) ~= "table" or type(am.i) ~= "string" or not prototypes.item[am.i] or type(am.n) ~= "number" then
-      error("第 " .. idx .. " 个实体弹药配置无效")
+      error("Entity " .. idx .. " has invalid ammunition")
     end
   end
   local qt = spec.qt
   if qt ~= nil then
     if type(qt) ~= "table" or type(qt.i) ~= "string" or not prototypes.item[qt.i] or type(qt.g) ~= "number"
         or type(qt.c) ~= "table" or type(qt.gates) ~= "table" or type(qt.reads) ~= "table" or type(qt.w) ~= "table" then
-      error("第 " .. idx .. " 个实体定额配置无效")
+      error("Entity " .. idx .. " has invalid quota")
     end
   end
   local rq = spec.rq or spec.req
   if rq ~= nil then
-    if type(rq) ~= "table" then error("第 " .. idx .. " 个实体物流请求表无效") end
+    if type(rq) ~= "table" then error("Entity " .. idx .. " has invalid logistics table") end
     if next(rq) == nil then
       rq = nil
     else
       for item, cnt in pairs(rq) do
         if type(item) ~= "string" or not prototypes.item[item] or type(cnt) ~= "number" then
-          error("第 " .. idx .. " 个实体物流请求项无效: " .. tostring(item))
+          error("Entity " .. idx .. " has invalid request: " .. tostring(item))
         end
       end
     end
@@ -297,29 +287,29 @@ function B.normalize(spec, idx)
   local lc = spec.lc or spec.lcond
   if lc ~= nil then
     if type(lc) ~= "table" or type(lc[1]) ~= "string" or type(lc[3]) ~= "number" then
-      error("第 " .. idx .. " 个实体无线物流条件无效")
+      error("Entity " .. idx .. " has invalid logistics condition")
     end
     if lc[2] ~= nil and (type(lc[2]) ~= "string" or not VALID_COMPARATORS[lc[2]]) then
-      error("第 " .. idx .. " 个实体无线物流条件比较符无效: " .. tostring(lc[2]))
+      error("Entity " .. idx .. " has invalid comparator: " .. tostring(lc[2]))
     end
     if not (prototypes.item[lc[1]] or prototypes.fluid[lc[1]] or prototypes.virtual_signal[lc[1]]) then
-      error("第 " .. idx .. " 个实体无线物流条件信号无效: " .. tostring(lc[1]))
+      error("Entity " .. idx .. " has invalid signal: " .. tostring(lc[1]))
     end
   end
   local cl = spec.cl or spec.circuit_limit
   if cl ~= nil then
     if type(cl) ~= "table" or type(cl[1]) ~= "number" or type(cl[2]) ~= "number"
         or type(cl[3]) ~= "string" or type(cl[4]) ~= "number" then
-      error("第 " .. idx .. " 个实体电路限位配置无效")
+      error("Entity " .. idx .. " has invalid circuit limit")
     end
   end
   local cc = spec.cc or spec.circuit
   if cc ~= nil and type(cc) ~= "table" then
-    error("第 " .. idx .. " 个实体电路配置无效")
+    error("Entity " .. idx .. " has invalid circuit")
   end
   local mq = spec.mq
   if mq ~= nil and (type(mq) ~= "string" or not prototypes.quality[mq] or not mo or spec.fill) then
-    error("第 " .. idx .. " 个实体插件品质无效")
+    error("Entity " .. idx .. " has invalid module quality")
   end
   return {
     name = name,
@@ -330,36 +320,35 @@ function B.normalize(spec, idx)
     in_prio = spec.ip or spec.input_priority,
     out_prio = spec.op or spec.output_priority,
     filter = spec.f or spec.filter,
-    margin = spec.m or spec.margin,           -- 单个实体覆盖保护边距（接入人类取料口时为 0）
-    gate = spec.g,                            -- {x, y, 信号, n}：连红线到该格传送带（物品 ≥ n）或储罐（流体 > n）才启用
-    up = spec.up,                             -- 在位升级：原位上现有的旧实体名（name 是换成的新档）
-    mo = mo,                                  -- 插件（按槽位顺序，一个槽一个）
+    margin = spec.m or spec.margin,
+    gate = spec.g,
+    up = spec.up,
+    mo = mo,
     module_quality = mq,
-    fill = spec.fill and true or nil,         -- 只给原位上现有的 AI 建筑补装插件，不新建
-    bar = (type(spec.bar) == "number" and spec.bar >= 0) and math.floor(spec.bar) or nil, -- 箱子限格
-    meter = mt,                               -- 出口限速（只在判断组合器上）：{i=物品, inc, s, cap, b=带, c=常量, a=算术}，见 B.apply_meter
-    ammo = am,                                -- 炮塔建好就装弹：{i=弹药, n=件数}
-    quota = qt,                               -- 定额放行（只在判断组合器上）：{i=物品, g=定额, c=常量, gates, reads, w=红线}，见 B.apply_quota
-    station = type(spec.st) == "string" and spec.st or nil, -- 火车站名（backer_name）
-    tlim = (type(spec.tl) == "number" and spec.tl >= 0) and math.floor(spec.tl) or nil, -- 火车站列车数上限
-    auto_launch = spec.al and true or nil,                  -- 发射井：原版自动发卫星到轨道（send_to_orbit_automatically）
+    fill = spec.fill and true or nil,
+    bar = (type(spec.bar) == "number" and spec.bar >= 0) and math.floor(spec.bar) or nil,
+    meter = mt,
+    ammo = am,
+    quota = qt,
+    station = type(spec.st) == "string" and spec.st or nil,
+    tlim = (type(spec.tl) == "number" and spec.tl >= 0) and math.floor(spec.tl) or nil,
+    auto_launch = spec.al and true or nil,
     spoil_priority = type(spec.sp or spec.spoil_priority) == "string" and (spec.sp or spec.spoil_priority) or nil,
     filters = type(spec.fs or spec.filters) == "table" and (spec.fs or spec.filters) or nil,
     quality = type(spec.q or spec.quality) == "string" and (spec.q or spec.quality) or nil,
     quality_comparator = (spec.qc == "<" or spec.qc == "≥") and spec.qc or nil,
     priority_targets = type(spec.pt or spec.priority_targets) == "table" and (spec.pt or spec.priority_targets) or nil,
     ignore_unprioritized = (spec.iu or spec.ignore_unprioritized) and true or nil,
-    req = rq,                                               -- 蓝箱/绿箱 2.1 logistic_sections 请求表
-    trash_unreq = (spec.tu or spec.trash_unreq) and true or nil, -- 蓝箱自动清理未请求物品/腐败物
-    lcond = lc,                                             -- 机械臂无线物流网条件 {item, cmp, count}
-    circuit_limit = cl,                                     -- 通用电路限位 {cx, cy, sig, val, [cmp]}
-    circuit = cc,                                           -- 扩展电路配置（指令平台统计、站台动态限车、组合器算式、红绿连线）
+    req = rq,
+    trash_unreq = (spec.tu or spec.trash_unreq) and true or nil,
+    lcond = lc,
+    circuit_limit = cl,
+    circuit = cc,
     status = "pending",
   }
 end
 
 ---------------------------------------------------------------------------
--- 校验：exists / ok / clearable / self_block / conflict
 ---------------------------------------------------------------------------
 
 local function water_in_box(surf, box)
@@ -388,7 +377,6 @@ local function shrink(box, m)
   }
 end
 
---- 人类建筑保护：实体包围盒外扩 margin 内不得有非 AI 登记的己方建筑
 local function human_too_close(surf, force, box, margin)
   if margin <= 0 then return nil end
   local found = surf.find_entities_filtered { area = util.box_expand(shrink(box, 0.01), margin), force = force }
@@ -456,7 +444,6 @@ function B.classify(surf, force, ent, mode, margin, remove_ai, agent_units, job_
   if m == nil then m = margin end
   local params = {
     name = ent.name, position = ent.pos, direction = ent.dir, force = force,
-    -- 2.1.24 实测：弯轨（curved-rail-a/b）在邻轨已建成时 manual 校验恒为 false，必须用 script 校验
     build_check_type = CURVED_RAILS[ent.name] and defines.build_check_type.script or defines.build_check_type.manual,
   }
   if mode == "ghost" then
@@ -467,16 +454,12 @@ function B.classify(surf, force, ent, mode, margin, remove_ai, agent_units, job_
   end
   local placeable = surf.can_place_entity(params)
   if not placeable and mode == "ghost" then
-    -- 2.1.24 实测：传送带类、抽水机恒为 false，电线杆、蒸汽机在附近有枯树等时也误报 false，
-    -- 但 create_entity 能正常创建虚影；改用同位置真实实体的放置检查（真实体放得下，虚影一定放得下）
     placeable = surf.can_place_entity {
       name = ent.name, position = ent.pos, direction = ent.dir, force = force,
       build_check_type = CURVED_RAILS[ent.name] and defines.build_check_type.script or defines.build_check_type.manual,
     }
   end
   if placeable then
-    -- manual 校验对同阵营可 fast-replace 实体（如不同朝向传送带/地下带/分流器、不同档机器）也会返回 true；
-    -- 非显式在位升级（ent.up）且不在 remove_ai 拆除清单中的已建同阵营实体一律视为冲突，绝不静默覆盖或截断既有传送带
     if not ent.up and not ANY_RAIL[ent.name] then
       for _, b in pairs(surf.find_entities_filtered { area = shrink(box, 0.01), force = force }) do
         local ty = b.type
@@ -500,7 +483,6 @@ function B.classify(surf, force, ent, mode, margin, remove_ai, agent_units, job_
     return "ok"
   end
 
-  -- 找出阻挡物并分类
   local inner = shrink(box, 0.01)
   if not ELEVATED_RAILS[ent.name] and water_in_box(surf, inner) then return "conflict", { reason = "water" } end
   if not ELEVATED_RAILS[ent.name] and meltable_in_box(surf, inner) then return "conflict", { reason = "meltable" } end
@@ -515,11 +497,9 @@ function B.classify(surf, force, ent, mode, margin, remove_ai, agent_units, job_
       and ((ty == "entity-ghost" and b.tags and b.tags.fai_job == job_id)
         or (ty ~= "entity-ghost" and b.unit_number and storage.ai_built and storage.ai_built[b.unit_number] == job_id))
     if IGNORE_TYPES[ty] then
-      -- 不阻挡
     elseif can_join_curve then
       same_job_curve = true
     elseif ELEVATED_TRACK[ent.name] and not ELEVATED_RAILS[b.name] and ty ~= "entity-ghost" then
-      -- 高架轨仅占 elevated_rail 碰撞层，地面悬崖/树/石头/己方地面建筑不阻挡高架轨飞越
     elseif NATURAL_TYPES[ty] and b.prototype.mineable_properties.minable
         and (ty ~= "plant" or (b.force and b.force.name == "neutral")) then
       naturals[#naturals + 1] = b
@@ -547,8 +527,6 @@ function B.classify(surf, force, ent, mode, margin, remove_ai, agent_units, job_
   if player_block then return "player_block" end
   if #naturals > 0 then return "clearable", naturals, self_block end
   if self_block then return "self_block" end
-  -- 2.1.24 实测：枯树碰撞框只蹭进格子 0.1 格时 can_place 为 false，但按缩小框找不到它（总线往东延伸被挡）。
-  -- 外扩半格再找一遍树、石头，当成可清理的
   for _, b in pairs(surf.find_entities_filtered { area = util.box_expand(box, 0.5) }) do
     if NATURAL_TYPES[b.type] and b.prototype.mineable_properties.minable
         and (b.type ~= "plant" or (b.force and b.force.name == "neutral")) then
@@ -563,14 +541,11 @@ function B.classify(surf, force, ent, mode, margin, remove_ai, agent_units, job_
       or defines.build_check_type.script
     if surf.can_place_entity(params) then return "ok" end
   end
-  -- 2.1.24 实测：火车站 / 信号灯 / 高架轨道在同批前置轨道或桥墩尚未铺下前 can_place_entity 可能为 false；
-  -- 即将由 mine_ai 拆除的旧 AI 建筑（如总线传送带改 2×1 分流器）同样放行预检
   if RAIL_ATTACH[ent.name] or ELEVATED_RAILS[ent.name] or removed_ai then return "ok" end
   return "conflict", { reason = "blocked" }
 end
 
 ---------------------------------------------------------------------------
--- 插件
 ---------------------------------------------------------------------------
 
 local MODULE_INV = {
@@ -583,7 +558,6 @@ local function module_inv_id(etype)
   return k and defines.inventory[k] or nil
 end
 
---- 插件列表编成 BlueprintInsertPlan：同名插件合成一条，stack 是 0 起的槽位下标；only 给出时只编这些槽
 local function module_plan(inv_id, mods, only, quality)
   local by, order = {}, {}
   for i, m in ipairs(mods) do
@@ -604,8 +578,6 @@ local function all_slots(mods)
   return t
 end
 
---- 现有插件和想要的比：返回 "same" / 要装的槽 {i=true}, 是否要换下低档 / nil, 原因
---- 只换同类低档（速度 1 → 速度 3）；装着别的插件（不同类、更高档）的槽不动，整台记为冲突
 function B.module_diff(e, mods, quality)
   local inv = e.get_module_inventory()
   if not inv or #inv == 0 then return nil, "no_slots" end
@@ -636,7 +608,6 @@ function B.module_diff(e, mods, quality)
   return todo, replace
 end
 
---- 直接装进槽里（instant；给了 character 就从它背包里扣，换下来的放回背包）。返回缺的插件 {名字=数量}
 function B.apply_modules(e, mods, todo, character, quality)
   local inv = e.get_module_inventory()
   local missing = {}
@@ -663,7 +634,6 @@ function B.apply_modules(e, mods, todo, character, quality)
   return missing
 end
 
---- 给已建成的建筑下物品请求（机器人送插件，换下的低档插件由机器人取走）
 function B.request_modules(surf, force, e, mods, todo, quality)
   local inv_id = module_inv_id(e.type)
   if not inv_id then return nil end
@@ -681,19 +651,17 @@ function B.request_modules(surf, force, e, mods, todo, quality)
   return surf.create_entity(p)
 end
 
---- 补装插件：返回 "ok", 实体, 要装的槽 / "exists" / "conflict", 原因
 function B.classify_fill(surf, force, ent)
   local e = surf.find_entities_filtered { position = ent.pos, name = ent.name, force = force, limit = 1 }[1]
   if not e then return "conflict", { reason = "missing", what = ent.name } end
   if not B.is_ai_built(e) then return "conflict", { reason = "human_entity", what = e.name, at = e.position } end
-  if e.item_request_proxy then return "exists" end        -- 已经在等机器人送
+  if e.item_request_proxy then return "exists" end
   local todo, why = B.module_diff(e, ent.mo)
   if todo == "same" then return "exists" end
   if not todo then return "conflict", { reason = why, what = e.name } end
   return "ok", e, todo
 end
 
---- 这个实体要消耗的物品 {名字=数量}（补装只算插件）
 function B.items_for(ent, todo)
   local out = {}
   if not ent.fill then
@@ -709,7 +677,6 @@ function B.items_for(ent, todo)
   return out
 end
 
---- 炮塔装弹：instant 直接塞；ghost 写虚影的 insert_plan（机器人建好后接着送）；character 从背包扣（不够的有多少装多少）
 function B.load_ammo(e, ammo, mode, c)
   if not (e and e.valid and ammo) then return 0 end
   if mode == "ghost" then
@@ -731,7 +698,7 @@ function B.load_ammo(e, ammo, mode, c)
         e.insert_plan = { { id = { name = ammo.i }, items = { in_inventory = slots } } }
       end
     end)
-    if not ok then log("[fai] 炮塔弹药 insert_plan 失败: " .. tostring(err)) end
+    if not ok then log("[fai] Turret ammunition plan failed: " .. tostring(err)) end
     return 0
   end
   local n = ammo.n
@@ -742,8 +709,6 @@ function B.load_ammo(e, ammo, mode, c)
   return moved
 end
 
---- 任务里还没放的实体一共要多少个 item（角色缺料时决定手搓/去箱子拿多少）
---- 任务里还没放（pending / missing）的实体一共要哪些物品：{物品 = 件数}
 function B.pending_needs(job)
   local out = {}
   for _, e in ipairs(job.entities) do
@@ -763,7 +728,6 @@ function B.pending_need(job, item)
 end
 
 ---------------------------------------------------------------------------
--- 放置
 ---------------------------------------------------------------------------
 
 local function queue_meter(job, ent, existing)
@@ -797,7 +761,6 @@ function B.create(surf, force, ent, mode, job_id)
   if ent.in_prio then p.input_priority = ent.in_prio end
   if ent.out_prio then p.output_priority = ent.out_prio end
   local ptype = prototypes.entity[ent.name] and prototypes.entity[ent.name].type
-  -- quality 在配方/请求箱/过滤机械臂/物流箱上代表配方/物品/过滤品质，避免误将建筑本体要求为高阶品质
   local item_quality_only = (ent.recipe ~= nil) or (ent.req ~= nil) or (ent.filter ~= nil)
     or (ent.filters ~= nil) or (ent.lcond ~= nil)
     or ptype == "logistic-container" or ptype == "inserter"
@@ -816,7 +779,7 @@ function B.create(surf, force, ent, mode, job_id)
     local rq = resolve_quality(ent.quality)
     if rq ~= "normal" then
       local ok_r, err_r = pcall(function() e.set_recipe(ent.recipe, rq) end)
-      if not ok_r then log("[fai] 配方品质设置失败: " .. tostring(err_r)) end
+      if not ok_r then log("[fai] Recipe quality failed: " .. tostring(err_r)) end
     end
   end
   if ptype == "inserter" then
@@ -829,7 +792,7 @@ function B.create(surf, force, ent, mode, job_id)
             local ok_q = pcall(function()
               e.set_filter(idx, { name = fname, quality = fq, comparator = ent.quality_comparator or "=" })
             end)
-            if not ok_q and ent.quality_comparator then error("不能设置品质范围过滤") end
+            if not ok_q and ent.quality_comparator then error("Cannot filter by quality range") end
             if not ok_q then e.set_filter(idx, fname) end
           end
         else
@@ -837,11 +800,10 @@ function B.create(surf, force, ent, mode, job_id)
         end
       end)
       if not ok then
-        log("[fai] 机械臂多过滤失败: " .. tostring(err))
+        log("[fai] Multiple inserter filters failed: " .. tostring(err))
         if ent.quality_comparator then e.destroy(); return nil end
       end
     elseif ent.filter then
-      -- 机械臂过滤（2.1.24 实测实体和虚影都能设，白名单；若指定 quality 则优先按品质精确过滤）
       local ok, err = pcall(function()
         e.use_filters = true
         if ent.quality then
@@ -849,20 +811,20 @@ function B.create(surf, force, ent, mode, job_id)
           local ok_q = pcall(function()
             e.set_filter(1, { name = ent.filter, quality = fq, comparator = ent.quality_comparator or "=" })
           end)
-          if not ok_q and ent.quality_comparator then error("不能设置品质范围过滤") end
+          if not ok_q and ent.quality_comparator then error("Cannot filter by quality range") end
           if not ok_q then e.set_filter(1, ent.filter) end
         else
           e.set_filter(1, ent.filter)
         end
       end)
       if not ok then
-        log("[fai] 机械臂过滤失败: " .. tostring(err))
+        log("[fai] Inserter filter failed: " .. tostring(err))
         if ent.quality_comparator then e.destroy(); return nil end
       end
     end
     if ent.spoil_priority then
       local ok, err = pcall(function() e.inserter_spoil_priority = ent.spoil_priority end)
-      if not ok then log("[fai] 机械臂腐败优先级失败: " .. tostring(err)) end
+      if not ok then log("[fai] Spoil priority failed: " .. tostring(err)) end
     end
   end
   if e and ent.priority_targets and #ent.priority_targets > 0 then
@@ -870,7 +832,7 @@ function B.create(surf, force, ent, mode, job_id)
       for idx, tname in ipairs(ent.priority_targets) do e.set_priority_target(idx, tname) end
       if ent.ignore_unprioritized then e.ignore_unprioritised_targets = true end
     end)
-    if not ok then log("[fai] 炮塔优先目标设置失败: " .. tostring(err)) end
+    if not ok then log("[fai] Turret priority failed: " .. tostring(err)) end
   end
   if e and (ent.req or ent.trash_unreq) then
     pcall(B.apply_logistic_requests, e, ent.req, ent.trash_unreq, ent.quality)
@@ -880,9 +842,8 @@ function B.create(surf, force, ent, mode, job_id)
   end
   if e and ent.gate then
     local ok, res = pcall(B.apply_gate, surf, e, ent.gate)
-    if not ok then log("[fai] gate 失败: " .. tostring(res)) end
+    if not ok then log("[fai] Gate failed: " .. tostring(res)) end
     if not (ok and res) then
-      -- 读的那一格（传送带/储罐）可能还没建：任务结束前再接一次（见 B.retry_gates）
       local job = storage.jobs and storage.jobs[job_id]
       if job then
         job.gates_pending = job.gates_pending or {}
@@ -892,7 +853,7 @@ function B.create(surf, force, ent, mode, job_id)
   end
   if e and ent.circuit_limit then
     local ok, res = pcall(B.apply_circuit_limit, surf, e, ent.circuit_limit)
-    if not ok then log("[fai] circuit_limit 失败: " .. tostring(res)) end
+    if not ok then log("[fai] Circuit limit failed: " .. tostring(res)) end
     if not (ok and res) then
       local job = storage.jobs and storage.jobs[job_id]
       if job then
@@ -905,7 +866,7 @@ function B.create(surf, force, ent, mode, job_id)
   end
   if e and ent.circuit then
     local ok, res = pcall(B.apply_circuit, surf, e, ent.circuit)
-    if not ok then log("[fai] circuit 失败: " .. tostring(res)) end
+    if not ok then log("[fai] Circuit failed: " .. tostring(res)) end
     if not (ok and res) then
       local job = storage.jobs and storage.jobs[job_id]
       if job then
@@ -917,7 +878,6 @@ function B.create(surf, force, ent, mode, job_id)
     end
   end
   if e and ent.meter then
-    -- 常量/算术组合器和读数的传送带可能排在后面才建：任务结束时统一接线（见 B.apply_meters）
     local job = storage.jobs and storage.jobs[job_id]
     if job then queue_meter(job, ent, false) end
   end
@@ -937,11 +897,10 @@ function B.create(surf, force, ent, mode, job_id)
   if e.valid and ent.auto_launch then pcall(function() e.send_to_orbit_automatically = true end) end
   if e.valid and ent.mo then
     if mode == "ghost" then
-      -- 2.1.24 实测：虚影的 insert_plan 能写，机器人建好后接着送插件
       local inv_id = module_inv_id(prototypes.entity[ent.name].type)
       if inv_id then
         local ok, err = pcall(function() e.insert_plan = module_plan(inv_id, ent.mo, nil, ent.module_quality) end)
-        if not ok then log("[fai] insert_plan 失败: " .. tostring(err)) end
+        if not ok then log("[fai] Insertion plan failed: " .. tostring(err)) end
       end
     elseif mode == "instant" then
       local missing = B.apply_modules(e, ent.mo, all_slots(ent.mo), nil, ent.module_quality)
@@ -951,12 +910,10 @@ function B.create(surf, force, ent, mode, job_id)
         return nil
       end
     end
-    -- character：由 character_try 从背包里扣
   end
   return e
 end
 
---- 2.1 信号构造辅助：接受 {type, name} 表或字符串（按虚拟信号/物品/流体原型自动推导类型）
 local function make_signal(s)
   if type(s) == "table" and type(s.name) == "string" then
     return { type = s.type or "virtual", name = s.name }
@@ -969,7 +926,6 @@ local function make_signal(s)
   return { type = "item", name = s }
 end
 
---- 2.1 物流请求箱 / 缓冲箱请求写入（镜像 platform.lua 实测写法，实体和虚影均支持）
 function B.apply_logistic_requests(e, req_map, trash_unreq, quality)
   if not (e and e.valid) then return false end
   local q = resolve_quality(quality)
@@ -983,9 +939,9 @@ function B.apply_logistic_requests(e, req_map, trash_unreq, quality)
         local ok_p, rp = pcall(function() return e.get_requester_point() end)
         if ok_p and rp then secs = rp end
       end
-      if not secs then error("实体不支持物流请求分组") end
+      if not secs then error("Logistic groups unsupported") end
       local sec = (secs.sections and secs.sections[1]) or secs.add_section()
-      if not sec then error("无法创建物流请求分组") end
+      if not sec then error("Cannot create logistic group") end
       if sec.filters then
         for i, _ in pairs(sec.filters) do
           pcall(function() sec.clear_slot(i) end)
@@ -1008,7 +964,7 @@ function B.apply_logistic_requests(e, req_map, trash_unreq, quality)
     if ok then
       ok_any = true
     else
-      log("[fai] 物流箱请求设置失败: " .. tostring(err))
+      log("[fai] Logistic request failed: " .. tostring(err))
     end
   end
   if trash_unreq then
@@ -1023,13 +979,12 @@ function B.apply_logistic_requests(e, req_map, trash_unreq, quality)
     if ok_t then
       ok_any = true
     else
-      log("[fai] 物流箱 trash_not_requested 设置失败: " .. tostring(err_t))
+      log("[fai] Trash setting failed: " .. tostring(err_t))
     end
   end
   return ok_any
 end
 
---- 2.1 机械臂无线物流网限产条件（实体和虚影均支持，无需拉红线；可选品质过滤）
 function B.apply_logistic_condition(e, lcond, quality)
   if not (e and e.valid and type(lcond) == "table") then return false end
   local item, cmp, cnt = lcond[1], lcond[2] or "<", tonumber(lcond[3])
@@ -1049,17 +1004,10 @@ function B.apply_logistic_condition(e, lcond, quality)
       constant = math.floor(cnt),
     }
   end)
-  if not ok then log("[fai] 无线物流条件设置失败: " .. tostring(err)) end
+  if not ok then log("[fai] Logistic condition failed: " .. tostring(err)) end
   return ok
 end
 
---- 电路启用条件：红线接到 gate 格上的实体（实体或虚影都行），
---- 传送带（持续读取该格）→ 物品 ≥ n 才启用；储罐（自动输出内容）→ 流体 > n 才启用；
---- 指令平台 → 机器人统计信号（支持 X 空闲物流 / Y 总物流 / Z 空闲建设 / T 总建设）；
---- 箱子（自动输出内容）→ 物品 < n；组合器 → 输出信号按条件启用；
---- 核反应堆/加热塔（2.1 原生读温度）→ 温度信号 < n（默认 600℃）才喂 1 根燃料棒。
---- 虚影也能接线和设条件，机器人建成时保留（2.1.24 实测：虚影储罐 ↔ 虚影泵，revive 后条件和连线都在）。
---- 找不到可读的实体返回 false。
 local GATE_SOURCES = {
   ["transport-belt"] = true, ["storage-tank"] = true, ["roboport"] = true,
   ["container"] = true, ["logistic-container"] = true, ["reactor"] = true, ["nuclear-reactor"] = true,
@@ -1068,7 +1016,6 @@ local GATE_SOURCES = {
 local COMBINATOR_TYPES = { ["arithmetic-combinator"] = true, ["decider-combinator"] = true }
 local CIRCUIT_CONSUMERS = { ["train-stop"] = true, ["inserter"] = true, ["pump"] = true, ["transport-belt"] = true }
 
---- 箱子限格（满了机械臂放不进，带子回压）
 function B.apply_bar(e, n)
   local inv = e.get_inventory(defines.inventory.chest)
   if inv and inv.supports_bar() then inv.set_bar(n + 1) end
@@ -1119,10 +1066,10 @@ local function connect_circuit_pair(a, ta, b, tb, color, a_side, b_side)
   local ok, err = pcall(function()
     local wa = a.get_wire_connector(ca, true)
     local wb = b.get_wire_connector(cb, true)
-    if not (wa and wb) then error("缺少电路接线端") end
+    if not (wa and wb) then error("Missing wire connector") end
     wa.connect_to(wb, false)
   end)
-  if not ok then log("[fai] 电路连线失败: " .. tostring(err)) end
+  if not ok then log("[fai] Circuit connection failed: " .. tostring(err)) end
   return ok
 end
 
@@ -1153,14 +1100,11 @@ function B.apply_gate(surf, e, gate)
     bcb.read_contents_mode = defines.control_behavior.transport_belt.content_read_mode.hold
     cond = { first_signal = { type = "item", name = sig }, comparator = cmp or "≥", constant = n }
   elseif ty == "roboport" then
-    -- 指令平台读机器人统计：默认 Y=总物流、X=空闲物流、Z=空闲建设、T=总建设，亦可由 gate[6] 指定统计项
     local rcb = src.get_or_create_control_behavior()
     configure_roboport_signal(rcb, sig, stat)
     cond = { first_signal = { type = "virtual", name = sig }, comparator = cmp or "<", constant = n }
-    -- 2.1.24 实测：快速机械臂一次抓好几个、信号晚一拍，10 个的条件进了 12 个；一次只抓 1 个
     if ety == "inserter" then pcall(function() e.inserter_stack_size_override = 1 end) end
   elseif ty == "reactor" or ty == "nuclear-reactor" then
-    -- 核反应堆 / 加热塔读温度（2.1 原生支持）：温度 < n（默认 600℃）才喂 1 根燃料棒，避免满温空烧
     local rcb = src.get_or_create_control_behavior()
     pcall(function()
       rcb.read_temperature = true
@@ -1169,7 +1113,6 @@ function B.apply_gate(surf, e, gate)
     cond = { first_signal = { type = "virtual", name = sig }, comparator = cmp or "<", constant = n }
     if ety == "inserter" then pcall(function() e.inserter_stack_size_override = 1 end) end
   elseif ty == "container" or ty == "logistic-container" then
-    -- 箱子接上线就输出内容：箱子里件数 < n 才启用（补给站按件数收）；一次只抓 1 个，件数准
     if ty == "logistic-container" then
       pcall(function() src.get_or_create_control_behavior().read_contents = true end)
     end
@@ -1189,7 +1132,6 @@ function B.apply_gate(surf, e, gate)
   return true
 end
 
---- 通用电路限位（ent.cl）：火车站绑定动态 trains_limit_signal；机械臂/泵/带走 B.apply_gate
 function B.apply_circuit_limit(surf, e, cl)
   if not (e and e.valid and type(cl) == "table") then return false end
   local ety = e.type == "entity-ghost" and e.ghost_type or e.type
@@ -1205,13 +1147,12 @@ function B.apply_circuit_limit(surf, e, cl)
       cb.set_trains_limit = true
       cb.trains_limit_signal = make_signal(sig)
     end)
-    if not ok then log("[fai] 火车站动态限车设置失败: " .. tostring(err)) end
+    if not ok then log("[fai] Train limit failed: " .. tostring(err)) end
     return ok
   end
   return B.apply_gate(surf, e, cl)
 end
 
---- 扩展电路配置（ent.cc）：支持指令平台机器人统计、火车站动态限车、算术/判断/常量组合器参数、箱子读数、机械臂电路条件及红绿连线
 function B.apply_circuit(surf, e, opts)
   if not (e and e.valid and type(opts) == "table") then return false end
   local ety = e.type == "entity-ghost" and e.ghost_type or e.type
@@ -1307,7 +1248,6 @@ function B.apply_circuit(surf, e, opts)
     elseif ety == "container" or ety == "logistic-container" then
       if opts.read_contents then cb.read_contents = true end
     end
-    -- 通用启用条件（机械臂 / 泵 / 传送带 / 火车站）
     local cond_cfg = type(opts.condition) == "table" and opts.condition or nil
     if cond_cfg then
       cb.circuit_enable_disable = true
@@ -1333,9 +1273,8 @@ function B.apply_circuit(surf, e, opts)
       pcall(function() e.inserter_stack_size_override = math.floor(opts.stack_size) end)
     end
   end)
-  if not ok_cb then log("[fai] 电路行为配置失败: " .. tostring(err_cb)) end
+  if not ok_cb then log("[fai] Circuit configuration failed: " .. tostring(err_cb)) end
 
-  -- 接线：支持 opts.src = {x, y} 与 opts.wires = { {x, y}, ... }（缺对端实体或连线失败时返回 false 交给 retry_circuits）
   local color = opts.wire or "red"
   local all_wired = true
   if type(opts.src) == "table" and type(opts.src[1]) == "number" and type(opts.src[2]) == "number" then
@@ -1372,7 +1311,6 @@ function B.apply_circuit(surf, e, opts)
   return ok_cb and all_wired
 end
 
---- 任务结束前补接没接上的扩展电路（cl / cc）；仍接不上的记进 job.circuit_failed
 function B.retry_circuits(job)
   local pend = job.circuits_pending
   if not pend or #pend == 0 then return end
@@ -1398,7 +1336,6 @@ function B.retry_circuits(job)
   end
 end
 
---- 任务结束前补接没接上的电路条件；仍接不上的记进 job.gate_failed（会出现在任务结果里）
 function B.retry_gates(job)
   local pend = job.gates_pending
   if not pend or #pend == 0 then return end
@@ -1418,10 +1355,6 @@ function B.retry_gates(job)
   end
 end
 
---- 出口限速（令牌桶）：判断组合器 D 当累加器，常量组合器 C 每 tick 加 inc，传送带 b 按脉冲读进入的物品，
---- 算术组合器 A 把物品数乘 -s 扣掉；四个实体用红线接成一个网络（D、A 的输入输出端各自短接）。
---- 桶 T < cap 时 D 原样输出（累加），到 cap 清零（堵住时不攒额度）；T > 0 时传送带才动。
---- 长期平均放行 inc*60/s 件每秒。虚影也照样设（2.1.24 实测虚影可接线、设条件）。找不到实体返回 false 和原因。
 local function find_at(surf, force, pos, name, ty)
   for _, t in pairs(surf.find_entities_filtered { position = pos, force = force }) do
     local n = t.type == "entity-ghost" and t.ghost_name or t.name
@@ -1437,12 +1370,12 @@ function B.apply_meter(surf, d, mt)
   local c = find_at(surf, force, { mt.c[1], mt.c[2] }, "constant-combinator")
   local a = find_at(surf, force, { mt.a[1], mt.a[2] }, "arithmetic-combinator")
   if not (belt and c and a) then
-    return false, "缺 " .. (belt and "" or "传送带 ") .. (c and "" or "常量组合器 ") .. (a and "" or "算术组合器")
+    return false, "Missing " .. (belt and "" or "belt ") .. (c and "" or "constant combinator ") .. (a and "" or "arithmetic combinator")
   end
   for _, entity in ipairs({belt, c, a, d}) do
     local owned = entity.type == "entity-ghost" and entity.tags and entity.tags.fai_job ~= nil
       or B.is_ai_built(entity)
-    if not owned then return false, "限速器只能连接 AI 建筑" end
+    if not owned then return false, "Rate limiter requires engineer buildings" end
   end
   local T = { type = "virtual", name = "signal-T" }
   local cs = c.get_or_create_control_behavior()
@@ -1470,7 +1403,6 @@ function B.apply_meter(surf, d, mt)
   return true
 end
 
---- 任务结束前给本任务建的限速器接线；接不上的记进 job.meter_failed（会出现在任务结果里）
 function B.apply_meters(job)
   local pend = job.meters_pending
   if not pend or #pend == 0 then return end
@@ -1480,7 +1412,7 @@ function B.apply_meters(job)
   if not (surf and force) then return end
   for _, m in ipairs(pend) do
     local d = find_at(surf, force, m.pos, m.name)
-    local ok, res, why = false, false, "判断组合器不在"
+    local ok, res, why = false, false, "Missing decider combinator at "
     if d then ok, res, why = pcall(B.apply_meter, surf, d, m.meter) end
     if not (ok and res) then
       job.meter_failed = job.meter_failed or {}
@@ -1491,10 +1423,6 @@ function B.apply_meters(job)
   end
 end
 
---- 定额放行：产线里的机械臂（gates）和判断组合器 D、常量组合器 C 用红线接成一个网络（按 w 里的边接）。
---- D 当计数器（输入输出短接，条件 物品 > 0 时原样输出物品），出料机械臂（reads）按脉冲读手上的物品，
---- C 给 signal-G = 定额；每个机械臂的条件是 物品计数 < G。出料机械臂一次只抓 1 个（计数准）。
---- 2.1.24 实测（q1.lua）：定额 7，带上正好 7 个，之后机械臂停在 disabled_by_control_behavior。
 local QUOTA_G = { type = "virtual", name = "signal-G" }
 
 local function quota_node(surf, force, p)
@@ -1516,12 +1444,12 @@ function B.apply_quota(surf, d, q)
   local W = defines.wire_connector_id
   local I = { type = "item", name = q.i }
   local c = find_at(surf, force, { q.c[1], q.c[2] }, "constant-combinator")
-  if not c then return false, "缺常量组合器" end
+  if not c then return false, "Missing constant combinator" end
   for _, e in ipairs(q.w) do
     local a, ta = quota_node(surf, force, e[1])
     local b, tb = quota_node(surf, force, e[2])
     if not (a and b) then
-      return false, "红线一端没有实体 (" .. e[1][1] .. "," .. e[1][2] .. ")-(" .. e[2][1] .. "," .. e[2][2] .. ")"
+      return false, "Missing red wire endpoint (" .. e[1][1] .. "," .. e[1][2] .. ")-(" .. e[2][1] .. "," .. e[2][2] .. ")"
     end
     local ca = ta == "decider-combinator" and W.combinator_input_red or W.circuit_red
     local cb = tb == "decider-combinator" and W.combinator_input_red or W.circuit_red
@@ -1537,7 +1465,7 @@ function B.apply_quota(surf, d, q)
   for _, p in ipairs(q.reads) do reads[p[1] .. "," .. p[2]] = true end
   for _, p in ipairs(q.gates) do
     local e = quota_node(surf, force, p)
-    if not e then return false, "缺机械臂 (" .. p[1] .. "," .. p[2] .. ")" end
+    if not e then return false, "Missing inserter (" .. p[1] .. "," .. p[2] .. ")" end
     local cb = e.get_or_create_control_behavior()
     cb.circuit_enable_disable = true
     cb.circuit_condition = { first_signal = I, comparator = "<", second_signal = QUOTA_G }
@@ -1559,7 +1487,7 @@ function B.apply_quotas(job)
   if not (surf and force) then return end
   for _, m in ipairs(pend) do
     local d = find_at(surf, force, m.pos, m.name)
-    local ok, res, why = false, false, "判断组合器不在"
+    local ok, res, why = false, false, "Missing decider combinator at "
     if d then ok, res, why = pcall(B.apply_quota, surf, d, m.quota) end
     if not (ok and res) then
       job.quota_failed = job.quota_failed or {}
@@ -1568,7 +1496,6 @@ function B.apply_quotas(job)
   end
 end
 
---- 定额常量组合器所在网络：返回 (常量组合器, 已放行件数, 现在的定额)
 local function quota_read(surf, cpos, item)
   local c = find_at(surf, nil, { cpos[1], cpos[2] }, "constant-combinator")
   if not c then return nil end
@@ -1583,12 +1510,11 @@ local function quota_read(surf, cpos, item)
   return c, passed, g
 end
 
---- 加定额：{c={x,y}, i=物品, n=件数, surface}
 function B.quota_add(a)
   local ok, surf = pcall(util.surface, a.surface)
-  if not ok or not surf then return { ok = false, reason = "没有地表" } end
+  if not ok or not surf then return { ok = false, reason = "Missing surface" } end
   local c, passed, g = quota_read(surf, a.c, a.i)
-  if not c then return { ok = false, reason = "常量组合器不在" } end
+  if not c then return { ok = false, reason = "Missing constant combinator at " } end
   g = g + math.floor(a.n or 0)
   set_const(c, g)
   return { ok = true, g = g, passed = passed }
@@ -1614,7 +1540,6 @@ function B.quota_cas(a)
   return { ok = true, g = target, passed = passed }
 end
 
---- 查定额：{list={{c={x,y}, i=物品}, ...}, surface}
 function B.quota_status(a)
   local ok, surf = pcall(util.surface, a.surface)
   if not ok then surf = nil end
@@ -1627,12 +1552,9 @@ function B.quota_status(a)
   return { list = out }
 end
 
---- 清理自然障碍：instant 直接移除，ghost 标记拆除；character 由角色去挖
 ---------------------------------------------------------------------------
--- 在位升级：同一位置、同一快速替换组、同样大小，旧档换新档（保留配方、物品、电路线和条件）
 ---------------------------------------------------------------------------
 
---- 返回 "ok", 旧实体 / "exists" / "conflict", 原因
 function B.classify_upgrade(surf, force, ent, mode)
   local old = surf.find_entities_filtered { position = ent.pos, name = ent.up, force = force, limit = 1 }[1]
   if not old then
@@ -1655,12 +1577,10 @@ function B.classify_upgrade(surf, force, ent, mode)
   return "ok", old
 end
 
---- 换掉 old；ghost 模式只标记升级（机器人去换），返回新实体或 true，失败返回 nil
 function B.upgrade_one(surf, force, ent, old, mode, job_id, character)
   if mode == "ghost" then
     local ok = old.order_upgrade { target = ent.name, force = force }
     if ok then
-      -- 旧存档（这个表出现之前开的局、模组版本没变时不会重跑 init）里可能还没有这个表
       storage.ai_upgrade = storage.ai_upgrade or {}
       storage.ai_upgrade[pos_key(surf.index, ent.name, old.position)] = job_id
     end
@@ -1676,7 +1596,6 @@ function B.upgrade_one(surf, force, ent, old, mode, job_id, character)
   B.forget(old)
   local e = surf.create_entity(p)
   if old.valid then
-    -- 2.1.24 实测：create_entity 不查碰撞，替换没成功时新实体会和旧的叠在一起，必须撤掉
     if e and e.valid then e.destroy() end
     B.register_ai_built(old, job_id)
     return nil
@@ -1698,12 +1617,11 @@ function B.clear_naturals(naturals, mode, force)
 end
 
 ---------------------------------------------------------------------------
--- 任务
 ---------------------------------------------------------------------------
 
 local function job_of(id)
   local job = storage.jobs[tonumber(id) or id]
-  if not job then error("找不到任务 " .. tostring(id)) end
+  if not job then error("Unknown job " .. tostring(id)) end
   return job
 end
 
@@ -1799,8 +1717,6 @@ function B.summary(job, verbose)
   return s
 end
 
---- 预检：统计每个实体的可放置性，不建造
---- 角色模式免材料（Mod 设置 fai-free-materials）：缺的物品直接补进角色背包，角色照样走过去亲手放
 local function free_materials()
   return storage.config and storage.config.free_materials == true
 end
@@ -1857,17 +1773,16 @@ local function preflight(surf, force, entities, mode, margin, agent_entity, remo
   return stat, conflicts, need, missing, existed
 end
 
---- 提交建造任务（纯数据入参 opts={agent_entity, agent_units}，character 模式返回待派发任务表给协调层）
 --- args: entities, mode, label, agent, atomic, dry_run, margin, surface, remove_ai, reconfigure_existing_meters
 function B.submit(args, opts)
   opts = opts or {}
   local mode = args.mode or storage.config.build_mode
-  if mode ~= "instant" and mode ~= "ghost" and mode ~= "character" then error("未知建造模式 " .. tostring(mode)) end
+  if mode ~= "instant" and mode ~= "ghost" and mode ~= "character" then error("Unknown build mode " .. tostring(mode)) end
   local list = args.entities or {}
   local remove_ai = type(args.remove_ai) == "table" and #args.remove_ai > 0 and args.remove_ai or nil
-  if #list == 0 and not remove_ai then error("实体列表为空") end
+  if #list == 0 and not remove_ai then error("Empty entity list") end
   local max_entities = math.max(tonumber(storage.config.max_job_entities) or 0, util.DEFAULT_CONFIG.max_job_entities or 32000)
-  if #list > max_entities then error("单个任务实体过多: " .. #list) end
+  if #list > max_entities then error("Too many entities: " .. #list) end
   local surf = util.surface(args.surface)
   local force = util.force()
   local margin = tonumber(args.margin) or storage.config.human_margin
@@ -1889,7 +1804,7 @@ function B.submit(args, opts)
   if mode == "character" then
     agent_id = args.agent or "main"
     agent_entity = opts.agent_entity
-    if not (agent_entity and agent_entity.valid) then error("character 模式需要先生成 AI 工程师（spawn_ai_engineer）") end
+    if not (agent_entity and agent_entity.valid) then error("Character mode requires a live engineer.") end
   end
 
   local stat, conflicts, need, missing, existed = preflight(
@@ -1909,7 +1824,7 @@ function B.submit(args, opts)
   end
   if args.atomic ~= false and stat.conflict > 0 then
     result.accepted = false
-    result.reason = "存在冲突，未施工（atomic）"
+    result.reason = "Placement conflict. Nothing built."
     return result
   end
 
@@ -1945,7 +1860,6 @@ function B.submit(args, opts)
       B.character_finished(job)
     end
   elseif remove_ai then
-    -- instant / ghost 模式也落盘执行 remove_ai，只拆 AI 登记建筑，绝不碰人类建筑
     for _, box in ipairs(remove_ai) do
       local ar = util.area(box)
       for _, e in pairs(surf.find_entities_filtered { area = ar, force = force }) do
@@ -1973,7 +1887,6 @@ function B.submit(args, opts)
   return result, agent_id, agent_tasks
 end
 
---- instant / ghost 任务的逐 tick 推进；返回剩余预算（如需挪开挡路 AI 角色则写入 displaced 请求列表）
 local function step_auto(job, budget, agent_units, displaced)
   local surf = game.get_surface(job.surface)
   local force = game.forces[job.force]
@@ -2051,7 +1964,6 @@ local function step_auto(job, budget, agent_units, displaced)
           end
         end
         if st == "player_block" and job.mode == "instant" then
-          -- 有玩家站在原地：最多等 10 秒，之后记为冲突，不把人挤走
           ent.wait = (ent.wait or 0) + 1
           if ent.wait < 600 then
             job.cursor = job.cursor - 1
@@ -2107,7 +2019,6 @@ function B.tick(agent_units, budget_override)
   return nil, budget
 end
 
---- 清理已结束的任务，只保留最近 keep 个
 function B.gc(keep)
   keep = keep or 32
   local auto, ch = ensure_active_index()
@@ -2132,7 +2043,6 @@ function B.gc(keep)
 end
 
 ---------------------------------------------------------------------------
--- 供 AI 工程师（character 模式）调用（storage.jobs / storage.job_order 唯一归属 builder）
 ---------------------------------------------------------------------------
 
 function B.get_job(id)
@@ -2190,7 +2100,6 @@ function B.mark_skip_opt(ent)
   if ent then ent.skip_opt = true end
 end
 
---- 最近的待放置实体下标
 function B.nearest_pending(job, from)
   local best, best_d = nil, nil
   for i, ent in ipairs(job.entities) do
@@ -2202,7 +2111,6 @@ function B.nearest_pending(job, from)
   return best
 end
 
---- 角色尝试放置第 i 个实体。返回: placed / exists / clear(list) / self_block / player_block / missing / conflict / far
 function B.character_try(job, i, c, agent_units)
   local ent = job.entities[i]
   local surf = game.get_surface(job.surface)
@@ -2248,8 +2156,9 @@ function B.character_try(job, i, c, agent_units)
     ent.status = "conflict"
     return "conflict", { reason = "no_item_to_place" }
   end
-  free_stock(c, item, count)
-  if c.get_item_count(item) < count then
+  if not job.teammate then free_stock(c, item, count) end
+  local id = job.teammate and {name=item,quality="normal"} or item
+  if c.get_item_count(id) < count then
     return "missing", { item = item, count = count }
   end
   if ent.ammo then free_stock(c, ent.ammo.i, ent.ammo.n) end
@@ -2258,7 +2167,6 @@ function B.character_try(job, i, c, agent_units)
     for _, m in ipairs(ent.mo) do need_free[m] = (need_free[m] or 0) + 1 end
     for _, m in ipairs(util.sorted_keys(need_free)) do free_stock(c, m, need_free[m], ent.module_quality) end
   end
-  -- 可选附带物资（炮塔弹匣 / 机器插件）：先让角色尝试去材料箱取，取不到再照常放置建筑
   if not ent.skip_opt then
     if ent.ammo and c.get_item_count(ent.ammo.i) < ent.ammo.n then
       return "missing_opt", { item = ent.ammo.i, count = ent.ammo.n }
@@ -2274,7 +2182,7 @@ function B.character_try(job, i, c, agent_units)
       end
     end
   end
-  c.remove_item { name = item, count = count }
+  c.remove_item { name = item, count = count, quality=job.teammate and "normal" or nil }
   local e = B.create(surf, force, ent, "character", job.id)
   if not e then
     c.insert { name = item, count = count }
@@ -2282,7 +2190,6 @@ function B.character_try(job, i, c, agent_units)
     return "conflict", { reason = "create_failed" }
   end
   if ent.mo then
-    -- 背包里有的插件直接装；不够的下物品请求（玩家或机器人补）
     local miss = B.apply_modules(e, ent.mo, all_slots(ent.mo), c, ent.module_quality)
     if next(miss) then
       local todo = B.module_diff(e, ent.mo, ent.module_quality)
@@ -2296,7 +2203,6 @@ function B.character_try(job, i, c, agent_units)
   return "placed"
 end
 
---- 角色补装插件：背包里要有插件，换下来的低档插件回到背包
 function B.character_fill(job, ent, c, surf, force)
   local st, e, todo = B.classify_fill(surf, force, ent)
   if st == "exists" then
@@ -2325,7 +2231,6 @@ function B.character_fill(job, ent, c, surf, force)
   return "placed"
 end
 
---- 角色在位升级：背包里要有新档物品，换下来的旧档物品自动回到背包
 function B.character_upgrade(job, ent, c, surf, force)
   local st, info = B.classify_upgrade(surf, force, ent, "character")
   if st == "exists" then
@@ -2346,7 +2251,6 @@ function B.character_upgrade(job, ent, c, surf, force)
   end
   free_stock(c, item, count)
   if c.get_item_count(item) < count then return "missing", { item = item, count = count } end
-  -- 2.1.24 实测：create_entity{character=...} 会把旧物品放回背包，但不扣新物品，要自己扣
   if not B.upgrade_one(surf, force, ent, info, "character", job.id, c) then
     ent.status = "failed"
     return "conflict", { reason = "upgrade_failed" }
@@ -2371,8 +2275,6 @@ function B.character_finished(job)
   end
 end
 
---- 缺料补齐后恢复任务：missing 的实体重新排队（character 模式返回待派发任务给调用方）
---- 角色模式、状态为 running 的施工任务（只读，给孤儿任务看门狗用）
 function B.running_character_jobs()
   local out = {}
   local _, ch = ensure_active_index()
@@ -2426,7 +2328,6 @@ function B.status(id)
   return out
 end
 
---- 只读：查询尚未被工程机器人建完的 AI 虚影与待送插件/弹药代理
 function B.ghost_status(args)
   local surf = util.surface(args.surface)
   local force = util.force()
@@ -2474,7 +2375,6 @@ function B.ghost_status(args)
   return { ghosts = ghosts, by_name = by_name, proxies = proxies, proxy_items = proxy_items }
 end
 
---- 只读：区域里各实体是不是 AI 登记的（核对认领、排查用）
 function B.ai_owned(args)
   local surf = util.surface(args.surface)
   local force = util.force()
@@ -2489,7 +2389,6 @@ function B.ai_owned(args)
   return { ai = ai, human = human }
 end
 
---- 拆除：只允许拆 AI 自己登记过的建筑（人类建筑一律不碰；character 模式返回待派发任务给协调层）
 function B.deconstruct_ai(args)
   local surf = util.surface(args.surface)
   local force = util.force()

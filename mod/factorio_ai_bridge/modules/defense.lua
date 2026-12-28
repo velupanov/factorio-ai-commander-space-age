@@ -1,6 +1,3 @@
--- 防御：虫巢/敌情分布、AI 产线分布、全类型 AI 炮塔状态（机枪/激光/火焰/特斯拉/火箭/电磁炮/重炮）、
--- 多弹种分类补弹、以及太空时代行星灾害感知（火山星毁灭者领地、福尔戈拉避雷覆盖、阿奎罗冻伤与热管状态）。
--- 2.1.24 原型：机枪炮塔射程 18、2×2；重炮炮塔弹药在 artillery_turret_ammo；其余实弹炮塔在 turret_ammo。
 
 local util = require("modules.util")
 local Q = require("modules.event_queue")
@@ -14,7 +11,6 @@ local DEFENSE_TYPES = {
   "ammo-turret", "electric-turret", "fluid-turret", "artillery-turret",
   "wall", "gate", "radar", "lightning-attractor",
 }
--- 注意：radar 故意不放进 POLLUTERS（避免无产线纯雷达被当成受保护产线场地）
 local POLLUTERS = {
   "mining-drill", "boiler", "furnace", "assembling-machine",
   "rocket-silo", "lab", "agricultural-tower",
@@ -156,8 +152,6 @@ local function attractor_range(e)
   return LIGHTNING_RANGE_FALLBACK[e.name] or 15
 end
 
---- Factorio 2.0/2.1 火山星毁灭者为表面级 LuaSegmentedUnit（非 LuaEntity），find_entities_filtered 查不到：
---- 优先通过 surf.get_segmented_units() 获取，其次回退 segment 实体（e.segmented_unit），最后兼容旧式 segmented-unit 过滤。
 local function seg_unit_pos(u)
   local ok_n, nodes = pcall(function() return u.get_body_nodes and u.get_body_nodes() or nil end)
   if ok_n and type(nodes) == "table" and nodes[1] then
@@ -205,7 +199,6 @@ local function collect_demolishers(surf, area)
     if key then seen[key] = true end
     out[#out + 1] = rec
   end
-  -- 1) 标准 2.0/2.1 API：surf.get_segmented_units()
   local ok_su, su_list = pcall(function() return surf.get_segmented_units and surf.get_segmented_units() or nil end)
   if ok_su and type(su_list) == "table" then
     for _, u in pairs(su_list) do
@@ -217,7 +210,6 @@ local function collect_demolishers(surf, area)
       end
     end
   end
-  -- 2) 回退：通过 segment 实体反查 e.segmented_unit
   if #out == 0 then
     local flt = { force = "enemy", type = "segment" }
     if area then flt.area = area end
@@ -232,7 +224,6 @@ local function collect_demolishers(surf, area)
       end
     end
   end
-  -- 3) 兼容旧版或测试替身中的 type="segmented-unit"
   if #out == 0 then
     local flt = { force = "enemy", type = "segmented-unit" }
     if area then flt.area = area end
@@ -243,7 +234,6 @@ local function collect_demolishers(surf, area)
   return out
 end
 
---- 虫巢 / 虫塔 / 格莱巴五足怪 / 火山星毁灭者按区块汇总：
 --- {bases = {{x, y, spawners, worms, spiders, demolishers}...}, evolution, peaceful, expansion, pollution}
 function D.enemies(args)
   local surf = util.surface(args.surface)
@@ -298,8 +288,6 @@ function D.enemies(args)
   }
 end
 
---- AI 建的建筑按 cell×cell 格汇总：{cells = {{x0, y0, x1, y1, n}...}}
---- scope = "polluters"（默认，产污染/孢子建筑）或 "all"（全部实质 AI 建筑，供福尔戈拉避雷与阿奎罗防冻用）。
 function D.sites(args)
   local surf = util.surface(args.surface)
   local force = util.force()
@@ -310,7 +298,6 @@ function D.sites(args)
   if scope == "all" then
     list = safe_filter(surf, { force = force })
   else
-    -- 逐个过滤，防止老版本或原版无 agricultural-tower 原型时整批报错
     local types = {}
     for _, ty in ipairs(POLLUTERS) do
       if ty ~= "agricultural-tower" or (prototypes.entity and prototypes.entity["agricultural-tower"]) then
@@ -342,7 +329,6 @@ function D.sites(args)
   end
   local out = {}
   for _, b in pairs(by) do out[#out + 1] = b end
-  -- 同步返回地表已有的己方电线杆坐标（上限 128），供无主总线的新星球场地自动接电
   local poles = {}
   for _, p in pairs(safe_filter(surf, { force = force, type = "electric-pole" })) do
     if p.valid then
@@ -354,7 +340,6 @@ function D.sites(args)
   return { cells = out, scope = scope, poles = poles }
 end
 
---- AI 炮塔与防御设施：{turrets, by_type, walls, gates, radars, lightning_attractors,
 --- unpowered_lasers, unpowered_electric, unfueled_flamers, damaged, damaged_list, total, low, ghosts, wall_ghosts, lost, kills}
 function D.turrets(args)
   local surf = util.surface(args.surface)
@@ -365,7 +350,6 @@ function D.turrets(args)
   local unpowered_lasers, unpowered_electric, unfueled_flamers = 0, 0, 0
   local walls, gates, radars, lightning_attractors = 0, 0, 0, 0
   local damaged, damaged_list = 0, {}
-  -- 只查询当前游戏存在的实体类型，原版没有 lightning-attractor 时不报错
   local valid_types = {}
   for _, ty in ipairs(DEFENSE_TYPES) do
     if ty ~= "lightning-attractor" or prototypes.entity["lightning-rod"] or prototypes.entity["lightning-collector"] then
@@ -460,20 +444,18 @@ function D.turrets(args)
   }
 end
 
---- 多弹种补弹：按炮塔接受的弹药类别过滤，支持 items_by_turret = { [炮塔名] = { item, min, fill } }，
---- 同时完全向后兼容单弹种 args.item。默认不自动把普通火箭升级为爆炸火箭（防友伤溅射），除非 allow_explosive=true。
 function D.rearm(args)
   local surf = util.surface(args.surface)
   local force = util.force()
   local default_item = args.item or "firearm-magazine"
   local by_turret = type(args.items_by_turret) == "table" and args.items_by_turret or nil
   if not by_turret and not prototypes.item[default_item] then
-    error("没有弹药 " .. tostring(default_item))
+    error("No ammunition " .. tostring(default_item))
   end
   if by_turret then
     for _, cfg in pairs(by_turret) do
       if type(cfg) == "table" and cfg.item and not prototypes.item[cfg.item] then
-        error("没有弹药 " .. tostring(cfg.item))
+        error("No ammunition " .. tostring(cfg.item))
       end
     end
   end
@@ -505,7 +487,6 @@ function D.rearm(args)
         local want_rank = AMMO_RANK[item] or 0
         local cur_rank = cur_name and (AMMO_RANK[cur_name] or 0) or 0
         local do_upgrade = upgrade and cur_name ~= nil and cur_name ~= item and want_rank > cur_rank
-        -- 火箭炮塔默认不把普通火箭升级为爆炸火箭，防止基地近距溅射自毁
         if do_upgrade and item == "explosive-rocket" and not allow_explosive then
           do_upgrade = false
         end
@@ -593,8 +574,6 @@ function D.rearm(args)
   return out
 end
 
---- 维修受损的 AI 防御设施（all=true 时含全部 AI 建筑）：
---- instant 直接回满血；ghost 统计待机器人维修的建筑；character 给 AI 角色排多点维修任务。
 function D.repair(args)
   local surf = util.surface(args.surface)
   local force = util.force()
@@ -627,13 +606,11 @@ function D.repair(args)
   if mode == "character" and #targets > 0 then
     out.queued = A.enqueue_repair(args.agent or "main", targets, surf.name)
   elseif mode == "ghost" and #targets > 0 then
-    out.note = "建设机器人会自动使用指令平台中的 repair-pack 维修受损建筑"
+    out.note = "Construction robots can use repair packs from the hub."
   end
   return out
 end
 
---- 火山星毁灭者领地扫描（全 pcall 保护，原版/无毁灭者地表安全返回空结果）：
---- 返回 { surface, count, territories = {{id, bbox={x0,y0,x1,y1}, chunks={{cx,cy}...}, demolishers={{name,x,y,hp,max_hp}...}}...}, danger_boxes }
 function D.demolisher_territories(args)
   local surf = util.surface(args.surface)
   local area = nil
@@ -718,8 +695,6 @@ function D.demolisher_territories(args)
   }
 end
 
---- 福尔戈拉避雷覆盖检测（全 pcall 保护）：
---- 扫描所有己方避雷针/避雷收集器保护半径与全部 AI 建筑，返回未覆盖实体列表与覆盖率。
 function D.lightning_coverage(args)
   local surf = util.surface(args.surface)
   local force = util.force()
@@ -779,8 +754,6 @@ function D.lightning_coverage(args)
   }
 end
 
---- 阿奎罗冻伤与供热状态检测（全 pcall 保护）：
---- 扫描冻住的 AI 建筑、加热塔/反应堆温度与燃料、热管数量与低温热管数（<30℃）。
 function D.thermal_status(args)
   local surf = util.surface(args.surface)
   local force = util.force()
@@ -864,7 +837,6 @@ local function surface_requires_heating(surf)
   return ok and req == true
 end
 
---- 每 30 秒查一次 AI 炮塔弹药、防御损伤，以及福尔戈拉避雷缺口 / 阿奎罗冻伤（母星与原版零额外开销）
 function D.tick()
   if game.tick % 1800 ~= 0 then return end
   local cfgv = util.cfg() or {}

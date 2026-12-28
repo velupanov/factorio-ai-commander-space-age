@@ -1,5 +1,5 @@
 // FactoryBridge connects one fixed localhost Factorio UDP port to a paired Mac.
-// It has no model credentials, command interpreter, discovery or update service.
+// It has no model credentials, remote command execution, discovery or update service.
 package main
 
 import (
@@ -93,6 +93,8 @@ func relay(conn net.Conn, game *net.UDPConn) error {
 	scanner := bufio.NewScanner(conn)
 	scanner.Buffer(make([]byte, maxCommand+2), maxCommand+2)
 	connected := false
+	var v voice
+	defer v.close()
 	for {
 		if err := conn.SetReadDeadline(time.Now().Add(15 * time.Minute)); err != nil {
 			return err
@@ -100,12 +102,17 @@ func relay(conn net.Conn, game *net.UDPConn) error {
 		if !scanner.Scan() {
 			return scanner.Err()
 		}
-		reply, err := callGame(game, scanner.Bytes(), 650*time.Millisecond)
+		request, poll := v.request(scanner.Bytes())
+		reply, err := callGame(game, request, 650*time.Millisecond)
+		if poll && err == nil {
+			reply = v.response(reply, localSpeech)
+		}
 		if err != nil {
 			if connected {
 				log.Print("Waiting for Factorio. Keep the game unpaused.")
 			}
 			connected = false
+			v.close()
 			reply = []byte("{\"ok\":false,\"unavailable\":true}")
 		} else if !connected {
 			log.Print("Factorio responded.")

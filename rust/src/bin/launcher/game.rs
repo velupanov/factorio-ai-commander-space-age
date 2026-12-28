@@ -168,7 +168,7 @@ impl LocalGame {
             ))
         })?;
 
-        progress("正在准备 Factorio 私有数据目录和 Mod 0.2.10…");
+        progress("Preparing Factorio data and AI Bridge 0.3.0...");
         let mods = prepare_mods(
             &directory,
             mod_source,

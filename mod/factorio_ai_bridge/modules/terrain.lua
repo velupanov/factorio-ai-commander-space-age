@@ -1,11 +1,3 @@
--- 改地形（全星球 Space Age 适配）：
---   Nauvis   : landfill（水） + cliff-explosives（悬崖）
---   Vulcanus : foundation（岩浆） + cliff-explosives（火山悬崖）
---   Fulgora  : foundation（深/浅油海）
---   Gleba    : landfill（水/湿地） 或 artificial-*-soil / overgrowth-*-soil（农田湿地）
---   Aquilo   : ice-platform（氨海/碎冰） -> concrete / refined-concrete（覆盖 meltable 冰面，不可用 stone-brick）
---   Platform : space-platform-foundation（虚空）
--- 三种模式：instant / ghost / character。
 
 local util = require("modules.util")
 local A = require("modules.agent_controller")
@@ -22,7 +14,6 @@ local function tile_layers(proto)
   return {}
 end
 
---- 返回该物品放置后的目标地块名；不可放在 (x, y) 时返回 nil。
 local function tile_item_result(surf, x, y, item_name)
   local it = prototypes.item[item_name]
   local pr = it and it.place_as_tile_result
@@ -30,7 +21,6 @@ local function tile_item_result(surf, x, y, item_name)
   local res_name = (type(pr.result) == "string") and pr.result or pr.result.name
   local tile = surf.get_tile(x, y)
   if not tile.valid or tile.name == "out-of-map" or tile.name == res_name then return nil end
-  -- 1) 白名单 tile_condition（landfill / foundation / ice-platform / artificial-*-soil / overgrowth-*-soil）
   local tc = pr.tile_condition
   if type(tc) == "table" and next(tc) ~= nil then
     for _, c in pairs(tc) do
@@ -39,7 +29,6 @@ local function tile_item_result(surf, x, y, item_name)
     end
     return nil
   end
-  -- 2) 碰撞层条件 condition（concrete / refined-concrete / stone-brick / space-platform-foundation）
   local layers = tile_layers(tile.prototype)
   local cond = pr.condition and pr.condition.layers
   if type(cond) == "table" and next(cond) ~= nil then
@@ -89,14 +78,12 @@ local function collect_hazard_tiles(surf, area)
   return out
 end
 
---- 框里能填的液/空地块、可融化冰面和悬崖：
---- { water = {{x,y}...}, meltable = {{x,y}...}, cliffs = {...}, ghosts = 地块虚影数, marked = 已标拆的悬崖数 }
 function T.detail(args)
   local surf = util.surface(args.surface)
   local area = util.area(args.area)
   local x0, y0 = math.floor(area.left_top.x), math.floor(area.left_top.y)
   local x1, y1 = math.ceil(area.right_bottom.x), math.ceil(area.right_bottom.y)
-  if (x1 - x0) * (y1 - y0) > 65536 then error("区域不能超过 65536 格") end
+  if (x1 - x0) * (y1 - y0) > 65536 then error("Area cannot exceed 65536 tiles") end
   local item = args.tile_item or FILL
   local water = {}
   if args.water ~= false then
@@ -125,11 +112,6 @@ function T.detail(args)
   return { water = water, meltable = meltable, tile_item = item, cliffs = cliffs, ghosts = ghosts, marked = marked }
 end
 
---- 动手：
----   tiles         = {{x,y}...} 用 tile_item（默认 landfill，可传 foundation / ice-platform / artificial-*-soil 等）覆盖
----   overlay_tiles = {{x,y}...} 已有 meltable 冰面等直接用 overlay_item（默认 concrete）覆盖
----   overlay_item  = 可选二层覆盖（Aquilo：instant 模式下 tiles 铺完 ice-platform 后立刻再铺 concrete）
----   cliffs        = {{x,y}...} 要炸的悬崖
 ---   mode          = instant / ghost / character
 function T.apply(args)
   local surf = util.surface(args.surface)
@@ -170,7 +152,6 @@ function T.apply(args)
       for _, t in ipairs(tiles) do set[#set + 1] = { name = fill_res, position = t } end
       surf.set_tiles(set, true, true, true, true)
     end
-    -- Aquilo 二阶段覆盖：刚铺完的 ice-platform 也直接盖上 concrete / refined-concrete
     if overlay_item then
       local set2 = {}
       for _, t in ipairs(tiles) do
@@ -222,7 +203,7 @@ function T.apply(args)
     for _, c in ipairs(cliffs) do cl[#cl + 1] = { c.position.x, c.position.y } end
     out.queued = A.enqueue_terraform(id, tl, cl, tile_item, ov_item, ov_tl, surf.name, nil, args.request_id)
   else
-    error("不认识的施工模式 " .. tostring(mode))
+    error("Unknown construction mode " .. tostring(mode))
   end
   return out
 end
