@@ -315,9 +315,10 @@ function M.smoke()
   desktop.get_main_inventory = function()
     return human
   end
-  human.insert({ name = "iron-plate", count = 2 })
+  -- Leave too little for even one gear, so this still exercises Give missing.
+  human.insert({ name = "iron-plate", count = 5 })
   local chest = make("iron-chest", 2.5, 2.5)
-  chest.insert({ name = "iron-plate", count = 4 })
+  chest.insert({ name = "iron-plate", count = 1 })
   local belt = make("transport-belt", 3.5, 1.5)
   assert(belt.get_transport_line(1).insert_at_back({ name = "copper-plate", count = 1 }))
   do
@@ -362,16 +363,16 @@ function M.smoke()
   end
   assert(boiler.get_fuel_inventory().get_item_count("coal") == 4 and chest.get_item_count("coal") == 0)
   local craft = assert(order({ action = "craft", item = "iron-gear-wheel", count = 3 }))
-  assert(craft.missing["iron-plate"] == 2, api.table_to_json(craft))
+  assert(craft.missing["iron-plate"] == 5, api.table_to_json(craft))
   assert(craft.started and not pending)
   for i = 1, 6 do
     step()
   end
-  assert(c.get_item_count("iron-plate") == 4 and chest.get_item_count("iron-plate") == 0)
+  assert(c.get_item_count("iron-plate") == 1 and chest.get_item_count("iron-plate") == 0)
   assert(storage.companion_work.order.stage == "waiting")
   refresh(desktop)
   assert(w.activity.visible and w.activity.phase.caption:find("Waiting for supplies"))
-  assert(w.activity.detail.caption:find("2 iron%-plate") and w.activity.up_next.caption:find("Handcraft"))
+  assert(w.activity.detail.caption:find("5 iron%-plate") and w.activity.up_next.caption:find("Handcraft"))
   action(desktop, "give")
   assert(human.get_item_count("iron-plate") == 0 and c.get_item_count("iron-plate") == 6)
   step()
@@ -422,6 +423,13 @@ function M.smoke()
   end
   M.before_build({ tick = 0, position = g.position, player_index = 1 })
   M.player_built({ tick = 0, entity = g, player_index = 1 })
+  -- Untracked ghost from before pairing, distinct from the project above.
+  storage.test_old_ghost = assert(
+    s.create_entity({ name = "entity-ghost", inner_name = "wooden-chest", position = { -8.5, 26.5 }, force = f })
+  )
+  storage.test_old_tile = assert(
+    s.create_entity({ name = "tile-ghost", inner_name = "stone-path", position = { -8.5, 23.5 }, force = f })
+  )
   storage.test_phase = "restore_work"
   log("COMMANDER_SMOKE_OK")
 end
@@ -431,6 +439,8 @@ end
 -- INSERT_REDESIGN
 -- INSERT_STOCK
 -- INSERT_RAIL
+-- INSERT_FREIGHT
+-- INSERT_WORKSHOP
 real_script.on_nth_tick(5, function()
   local s = _G.game.surfaces[1]
   desktop.index, desktop.name, desktop.position = 1, "Alice", { x = 0, y = 0 }
@@ -443,6 +453,19 @@ real_script.on_nth_tick(5, function()
   if phase == "restore_work" and not storage.restored then
     assert(not pending and not session and #Work.snapshot().tasks == 3)
     assert(storage.companion_blueprints.queue[1].rows[1].ghost.valid)
+    local live = Blueprints.snapshot(desktop).ghosts
+    assert(live.total >= 2 and live.tracked == 1 and live.by_name["wooden-chest"] >= 2)
+    local found = World.tools.map_search(
+      desktop,
+      { type = "entity-ghost", name = "wooden-chest", x = -8.5, y = 26.5, radius = 1 }
+    )
+    assert(found.total == 1 and found.rows[1].name == "wooden-chest" and not found.rows[1].tracked)
+    assert(live.tiles >= 1 and live.by_name["stone-path"] >= 1)
+    local tiles = World.tools.ghost_search(desktop, { type = "tile-ghost", name = "stone-path" })
+    assert(tiles.total == 1 and tiles.rows[1].type == "tile-ghost" and not next(tiles.need))
+    assert(storage.test_old_tile.destroy())
+    assert(storage.test_old_ghost.destroy())
+    log("GHOST_RELOAD_OK")
     storage.restored = true
   end
   -- FIELD_ONLY
@@ -469,6 +492,12 @@ real_script.on_nth_tick(5, function()
   local say = function(text)
     storage.last_report = text
     log(text)
+  end
+  if phase:find("^bench_") then
+    return test_workshop(s, c, phase, say)
+  end
+  if phase:find("^freight_") then
+    return freight_test(s, c, phase, say)
   end
   if phase:find("^rail_") then
     return rail_test(s, c, phase, say)

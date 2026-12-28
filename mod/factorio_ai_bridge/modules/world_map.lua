@@ -188,8 +188,72 @@ local function describe(e, recipe, state)
   return row
 end
 
+-- Entity ghosts are plans, not finished buildings. Read their inner prototype,
+-- never a blueprint string, map label, circuit data or custom tags.
+function tools.ghost_search(p, a)
+  local s = World.surface(p, a)
+  local query = { type = { "entity-ghost", "tile-ghost" }, force = p.force }
+  if a.x or a.y then
+    query.position = { x = a.x, y = a.y }
+    query.radius = math.min(1000000, math.max(1, a.radius or 64))
+  end
+  local skip = a.offset or 0
+  assert(skip >= 0 and math.floor(skip) == skip)
+  local st = storage.companion_blueprints
+  local out = { surface = s.index, total = 0, tracked = 0, tiles = 0, by_name = {}, need = {}, rows = {} }
+  for _, g in pairs(s.find_entities_filtered(query)) do
+    local name = g.ghost_name
+    if
+      (not a.name or a.name == name or a.name == g.type)
+      and (not a.type or a.type == g.type)
+      and (not a.status or a.status == "ghost")
+      and not a.recipe
+    then
+      local tile = g.type == "tile-ghost"
+      local tracked = st and st.seen[g.unit_number] or false
+      out.total = out.total + 1
+      if tracked then
+        out.tracked = out.tracked + 1
+      end
+      if tile then
+        out.tiles = out.tiles + 1
+      end
+      add(out.by_name, name)
+      local item, count = util.item_to_place(name)
+      if item and not tile and g.quality.name == "normal" then
+        out.need[item] = (out.need[item] or 0) + count
+      end
+      if out.total > skip and #out.rows < 80 then
+        out.rows[#out.rows + 1] = {
+          name = name,
+          type = g.type,
+          x = g.position.x,
+          y = g.position.y,
+          quality = not tile and g.quality.name or nil,
+          status = "ghost",
+          tracked = tracked,
+          ready = not tile and g.is_registered_for_construction() or false,
+        }
+      end
+    end
+  end
+  if out.total > skip + 80 then
+    out.next_offset = skip + 80
+  end
+  return out
+end
+
 -- Native surface filters apply before inspection. Only read inventories for the requested page.
 function tools.map_search(p, a)
+  if
+    a.type == "entity-ghost"
+    or a.type == "tile-ghost"
+    or a.name == "entity-ghost"
+    or a.name == "tile-ghost"
+    or a.status == "ghost"
+  then
+    return tools.ghost_search(p, a)
+  end
   local s = World.surface(p, a)
   local query = { force = p.force, name = a.name, type = a.type }
   if a.x or a.y then
@@ -199,7 +263,11 @@ function tools.map_search(p, a)
   local skip = a.offset or 0
   local out = { surface = s.index, total = 0, rows = {}, by_name = {}, by_recipe = {}, by_status = {} }
   for _, e in pairs(s.find_entities_filtered(query)) do
-    if e.prototype.is_building or e.prototype.items_to_place_this then
+    if
+      e.type ~= "entity-ghost"
+      and e.type ~= "tile-ghost"
+      and (e.prototype.is_building or e.prototype.items_to_place_this)
+    then
       local recipe
       if e.type == "assembling-machine" or e.type == "furnace" or e.type == "rocket-silo" then
         local r = e.get_recipe()

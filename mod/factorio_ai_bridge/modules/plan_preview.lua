@@ -14,7 +14,7 @@ end
 
 function P.show(p, o)
   P.clear()
-  if not o.line and not o.refit then
+  if not o.beacons and not o.works and not o.line and not o.refit then
     return
   end
   local list = {}
@@ -46,6 +46,29 @@ function P.show(p, o)
       use_rich_text = false,
       text = text,
     })
+  end
+  if o.beacons then
+    for _, row in ipairs(o.beacons) do
+      box(row.position.x, row.position.y, 1.5, power)
+      label(row.position, row.count .. " " .. o.item, power)
+    end
+    return
+  end
+  if o.works then
+    local w = o.works
+    if w.at then
+      label(w.at, "Change schedule", power)
+      label(w.load.position, "Load until full", machine)
+      label(w.unload.position, "Unload until empty", belt)
+    end
+    for _, row in ipairs(w.rows) do
+      box(row.position.x, row.position.y, row.half, row.stop and machine or belt)
+    end
+    for _, v in ipairs(w.clear or {}) do
+      box(v.position.x, v.position.y, 0.65, { 1, 0.2, 0.1 })
+      label(v.position, "Remove " .. v.name, output)
+    end
+    return
   end
   if o.refit then
     local red = { 1, 0.22, 0.2 }

@@ -37,6 +37,19 @@ with tempfile.TemporaryDirectory(dir=root / "dist") as temp:
             "p.force.is_chunk_charted(p.surface, { i, j })", "(i >= 3 and i <= 7 and j >= 3 and j <= 4)"
         )
     )
+    workshop_only = "--workshop-only" in sys.argv
+    freight_only = "--freight-only" in sys.argv
+    # The rail, terrain, power, train and blueprint mechanics are all native.
+    # A headless benchmark has no live player chart or radar coverage.
+    for module in ("freight", "civil_works", "fortification", "portable"):
+        target = mod / f"modules/{module}.lua"
+        source_text = target.read_text()
+        for test in ("is_chunk_charted", "is_chunk_visible"):
+            for surface in ("s", "p.surface"):
+                source_text = source_text.replace(
+                    f"p.force.{test}({surface},", "p.surface.is_chunk_generated("
+                )
+        target.write_text(source_text)
     sp = mod / "modules/single_player.lua"
     field_only = "--field-only" in sys.argv
     rail_only = "--rail-only" in sys.argv
@@ -49,6 +62,10 @@ with tempfile.TemporaryDirectory(dir=root / "dist") as temp:
         first = 'if phase=="craft" then stage_stock(s,c) return end'
     if rail_only:
         first = 'if phase=="craft" then rail_start(s,c) return end'
+    if freight_only:
+        first = 'if phase=="craft" then freight_start(s,c) return end'
+    if workshop_only:
+        first = 'if phase=="craft" then workshop_start(s,c) return end'
     redesign = (here / "redesign.lua").read_text()
     if redesign_only:
         redesign = redesign.replace('"begin_stock"', '"done"')
@@ -59,6 +76,8 @@ with tempfile.TemporaryDirectory(dir=root / "dist") as temp:
     harness = (
         (here / "engine.lua")
         .read_text()
+        .replace("-- INSERT_WORKSHOP", (here / "workshop.lua").read_text())
+        .replace("-- INSERT_FREIGHT", (here / "freight.lua").read_text())
         .replace("-- INSERT_RAIL", (here / "rail.lua").read_text())
         .replace("-- INSERT_LINES", (here / "lines.lua").read_text())
         .replace("-- INSERT_FIELD", field)
@@ -138,7 +157,11 @@ with tempfile.TemporaryDirectory(dir=root / "dist") as temp:
             "--benchmark",
             "/fixture/test.zip",
             "--benchmark-ticks",
-            "6700"
+            "34000"
+            if workshop_only
+            else "23500"
+            if freight_only
+            else "6700"
             if rail_only
             else "29500"
             if stock_only
@@ -182,6 +205,7 @@ with tempfile.TemporaryDirectory(dir=root / "dist") as temp:
             "BATCH_PICKUP_OK",
             "BLUEPRINT_MARK_OK",
             "BLUEPRINT_SHARED_OK",
+            "MANUAL_GHOST_OK",
             "PARALLEL_QUEUE_OK",
             "UNBOUNDED_PICKUP_OK",
             "TRAIN_TRIP_OK",
@@ -190,7 +214,30 @@ with tempfile.TemporaryDirectory(dir=root / "dist") as temp:
         ]
     if rail_only:
         checks = ["TRAIN_TRIP_OK", "RECOVERY_OK", "IMMORTAL_OK"]
-    checks.append("SAVED_QUEUE_OK")
+    if freight_only:
+        checks = [
+            "AUTO_DEPOSIT_OK",
+            "DELIVERED_ORE_OK",
+            "TRAIN_APPROVAL_OK",
+            "DEFENSE_MARK_OK",
+            "DEFENSE_BUILD_OK",
+            "STRAIGHT_RAIL_CLEAR_OK",
+        ]
+    if workshop_only:
+        checks = [
+            "JOINT_CRAFT_OK",
+            "COME_WHILE_CRAFTING_OK",
+            "HAND_AND_BRING_OK",
+            "PORTABLE_SPEED_OK",
+            "CRAFT_MODULES_OK",
+            "WOODEN_CHEST_MODULES_OK",
+            "BEACON_APPROVAL_OK",
+            "KIT_REUSE_OK",
+            "LOCKED_RECIPE_QUEUED_OK",
+            "PARTIAL_17_OK",
+            "REPAIR_PACK_100_OK",
+        ]
+    checks.extend(("SAVED_QUEUE_OK", "GHOST_RELOAD_OK"))
     if run.returncode or not all(check in run.stdout for check in checks):
         raise SystemExit(
             "\n".join(
@@ -200,7 +247,7 @@ with tempfile.TemporaryDirectory(dir=root / "dist") as temp:
             )[-2500:]
         )
     print(" ".join(checks))
-    if rail_only or field_only or redesign_only or stock_only:
+    if workshop_only or freight_only or rail_only or field_only or redesign_only or stock_only:
         sys.exit(0)
     print(
         "DIALOG_RELOAD_OK MAP_STATS_OK TEAMMATE_LINE_OK CONNECTED_LINE_OK AUTONOMOUS_WORK_OK ROBOT_PRODUCTION_OK LIVE_PROGRESS_OK FURNACE_REPAIR_OK"

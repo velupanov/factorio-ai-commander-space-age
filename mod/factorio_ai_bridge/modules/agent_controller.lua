@@ -424,6 +424,7 @@ end
 function A.enqueue(id, task, front)
   local a = get(id)
   if front then
+    if task.rendezvous then clear_walk(a) end
     if a.task then
       a.task.walking = nil
       table.insert(a.tasks, 1, a.task)
@@ -702,6 +703,8 @@ local function rank_of(list, name)
 end
 
 local function auto_equip(c)
+  local work = c == A.entity_of("main") and storage.companion_work
+  if work and work.order and (work.order.gift or work.order.action == "fetch" or work.order.action == "collect") then return end
   local main = c.get_main_inventory()
   if not main then return end
   local arm = c.get_inventory(defines.inventory.character_armor)
@@ -742,6 +745,8 @@ local function auto_equip(c)
       end
     end
   end
+  -- Keep the requested magazines in the backpack until both turrets have been supplied.
+  if work and work.order and work.order.action == "fortify" then return end
   local ammo = c.get_inventory(defines.inventory.character_ammo)
   if ammo and #ammo >= 1 then
     local cur = ammo[1].valid_for_read and ammo[1].name or nil
@@ -1043,6 +1048,14 @@ function steps.follow(a, t)
   local c = a.entity
   if pl.surface ~= c.surface then return "failed", "surface_mismatch" end
   local d = t.distance or 4
+  if t.rendezvous then
+    local pos = pl.character and pl.character.valid and pl.character.position or pl.position
+    if util.dist(c.position, pos) <= d then return "done" end
+    if t.walking and a.goal and util.dist(a.goal, pos) > 2 then t.walking = nil end
+    local result = walk(a, t, pos, d)
+    if result == "failed" then a.meet_failed = true; return "done" end
+    return result == "arrived" and "done" or "running"
+  end
   if util.dist(c.position, pl.position) > d + 2 or t.walking then
     if not t.rail and t.walking and a.goal and util.dist(a.goal, pl.position) > 3 then t.walking = nil end
     go(a, t, pl.position, d)

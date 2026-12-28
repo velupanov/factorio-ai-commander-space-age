@@ -7,6 +7,9 @@ local Redesign = require("modules.redesign_plan")
 local Change = require("modules.redesign_work")
 local Blueprints = require("modules.blueprints")
 local Recovery = require("modules.recovery")
+local Civil = require("modules.civil_works")
+local Portable = require("modules.portable")
+local Beacons = require("modules.beacons")
 local Queue = require("modules.work_queue")
 local Progress = require("modules.work_progress")
 local Opportunities = require("modules.opportunities")
@@ -303,6 +306,15 @@ local function prepare_here(h, player, a, site, refit)
     return error_result("item")
   end
   local res = {}
+  if act == "fortify" or act == "freight" or act == "rail" or act == "schedule" then
+    return Civil.prepare(p, c, o, a)
+  end
+  if act == "beacon" then
+    return Beacons.prepare(p, c, o, a)
+  end
+  if act == "kit" then
+    return Portable.kit(p, c, o)
+  end
   if act == "recover" then
     return Recovery.prepare(p, c, o, a)
   end
@@ -341,13 +353,36 @@ local function prepare_here(h, player, a, site, refit)
     or act == "line"
     or act == "row"
     or act == "supply"
+    or act == "hand"
+    or act == "bring"
     or act == "refuel"
   then
-    if not S.simple(a.item) or not integer(a.count, 1, (act == "line" or act == "row") and 6 or 500) then
+    local carrying = act == "hand" or act == "bring" or act == "fetch" or act == "collect"
+    if
+      not (S.simple(a.item) or carrying and S.carry(a.item))
+      or not integer(a.count, 1, (act == "line" or act == "row") and 6 or 500)
+    then
       return error_result("item")
     end
     o.item, o.count = a.item, a.count
-    if act == "refuel" or act == "supply" then
+    if act == "hand" or act == "bring" then
+      o.gift = true
+      if act == "bring" then
+        o.source = "factory"
+        if not S.simple(o.item) then
+          o.handcraft = false
+        end
+      end
+      o.need = act == "hand" and {} or { [o.item] = o.count }
+      if act == "hand" then
+        o.handcraft, o.source = false, nil
+      end
+      o.description = (act == "hand" and "Hand you up to " or "Gather and bring you ")
+        .. o.count
+        .. " "
+        .. o.item
+        .. "."
+    elseif act == "refuel" or act == "supply" then
       if act == "refuel" and a.item ~= "coal" then
         return error_result("item")
       end
@@ -416,7 +451,11 @@ local function prepare_here(h, player, a, site, refit)
         .. ". Feed the west chest and connect power."
     else
       if act == "craft" then
-        if not S.recipe(p.force, a.item, "character") and not S.configured(p, o, a.item) then
+        if
+          not S.recipe(p.force, a.item, "character", true)
+          and not S.configured(p, o, a.item)
+          and not (storage.config.auto_craft ~= false and S.recipe(p.force, a.item, "assembling-machine-1"))
+        then
           return error_result("recipe")
         end
         o.handcraft = true
@@ -488,6 +527,13 @@ local function prepare_here(h, player, a, site, refit)
       plan = manufacturing_plan(h, p, c, o, res) or plan
     end
     o.missing = plan.searching and {} or plan.missing
+    res.locked, res.portion = plan.locked, plan.portion
+    if plan.locked then
+      o.description = o.description .. " Waiting for research to unlock " .. plan.locked .. "."
+    elseif plan.portion then
+      o.description = o.description
+        .. (" Starting with %d, keeping %d queued."):format(plan.portion.count, plan.portion.remaining)
+    end
     res.searching_stock = plan.searching or false
     res.remote = plan.remote
     res.in_production = plan.producing
@@ -521,7 +567,7 @@ local function prepare_here(h, player, a, site, refit)
       o.description = o.description .. " Use matching assemblers first. Handcraft only if necessary."
     end
   end
-  if next(o.missing) then
+  if next(o.missing) and not res.locked then
     o.description = o.description
       .. (o.bots and " Missing from robot network: " or " Still needed: ")
       .. msg(o.missing)
@@ -661,6 +707,12 @@ end
 
 -- Pin the actual entity. A replacement at the same coordinates is a new job.
 local function current(p, o)
+  if o.beacons then
+    return Beacons.current(p, o)
+  end
+  if o.works then
+    return Civil.current(p, o)
+  end
   if o.refit then
     return Redesign.valid(p, o.refit)
   end
@@ -726,7 +778,8 @@ function M.stop(p)
     B.cancel(s.order.job)
   end
   if a then
-    if a.task and a.task.mate and a.task.kind == "craft" then
+    local running = a.task and a.task.rendezvous and a.tasks[1] or a.task
+    if running and running.mate and running.kind == "craft" then
       cancel_craft(live())
     end
     B.cancel_for_agent("main")
@@ -778,6 +831,27 @@ function M.give(p, item, n)
   return "Received " .. list .. "."
 end
 
+-- A one-shot walk preempts the controller step, never Factorio's craft queue.
+-- The suspended task keeps its started flag and receives production credit once.
+function M.come(h, p)
+  local s, c, a = state(), live(), storage.agents.main
+  if not c or not s then
+    return M.begin(h, p, { action = "follow", surface = p.surface.name })
+  end
+  if s.owner ~= p.index or c.surface ~= p.surface or c.force ~= p.force then
+    return "I can't reach you on this surface."
+  end
+  local t = a.task or a.tasks[1]
+  if not (t and t.rendezvous) then
+    A.enqueue(
+      "main",
+      { kind = "follow", player = p.index, distance = 3, rendezvous = true, mate_follow = true, auto = true },
+      true
+    )
+  end
+  return c.crafting_queue_size > 0 and "Coming to you while I craft." or "Coming to you.", true
+end
+
 function M.begin(h, p, o, confirmed)
   if o.review and not confirmed then
     return "Review this order in the game first."
@@ -791,6 +865,14 @@ function M.begin(h, p, o, confirmed)
   end
   if (s.order or (storage.agents.main and storage.agents.main.ride)) and o.need then
     storage.companion_work = s
+    local joined, index = Queue.join(s, o, live())
+    if joined then
+      o.description = ("Added %d %s to the shared crafting plan."):format(o.count, o.item)
+      return ("Rechecking common parts for %d craft requests."):format(joined),
+        true,
+        index > 0 and index or nil,
+        joined
+    end
     local index = Queue.append(s, o, confirmed)
     return ("Queued %s (%d waiting)."):format(o.action, index), true, index
   elseif s.order then
@@ -833,7 +915,9 @@ function M.begin(h, p, o, confirmed)
   if o.project then
     o.project.started = true
   end
-  if o.action == "fetch" or o.action == "craft" or o.action == "collect" or o.action == "belt" then
+  if o.action == "craft" then
+    Queue.start_craft(o, c)
+  elseif o.action == "fetch" or o.action == "collect" or o.action == "belt" then
     o.need = { [o.item] = held(c, o.item) + o.count }
   end
   s.order = o
@@ -868,6 +952,9 @@ local function finish(a, s, text, say)
 end
 local function pickup(o, item, n, c, packing, producer)
   o.batch_until = o.batch_until or {}
+  if o.action == "craft" or o.action == "bring" then
+    o.unreachable = o.unreachable or {}
+  end
   A.enqueue("main", {
     site = producer,
     await_batch = producer ~= nil,
@@ -886,6 +973,7 @@ local function pickup(o, item, n, c, packing, producer)
     skip_site = packing and o.center or nil,
     radius = o.radius,
     skip = {},
+    unreachable = o.unreachable,
     batch_until = o.batch_until,
   })
 end
@@ -949,6 +1037,39 @@ local function journey(p, s, a, c, say)
   say(("Walking to (%g, %g). You can stay here."):format(o.center.x, o.center.y))
 end
 
+local function gift(p, c, o, say)
+  local owner = p.character
+  if not owner or not owner.valid or owner.surface ~= c.surface or owner.force ~= c.force then
+    o.stage = "carrying"
+    return
+  end
+  local reach = math.min(5, c.reach_distance, owner.reach_distance)
+  if util.dist(c.position, owner.position) > reach then
+    o.stage = "carrying"
+    A.enqueue(
+      "main",
+      { kind = "goto", mate = true, journey = true, position = owner.position, radius = math.max(0.5, reach - 1) }
+    )
+    return
+  end
+  local inv, dest = c.get_main_inventory(), owner.get_main_inventory()
+  if not dest then
+    return
+  end
+  if not o.delivered then
+    o.delivered = 0
+  end
+  local left = o.count - o.delivered
+  o.delivered = o.delivered + S.transfer(inv, dest, o.item, left)
+  if o.delivered == o.count or held(c, o.item) == 0 then
+    return ("Handed you %d of %d %s."):format(o.delivered, o.count, o.item)
+  end
+  if o.stage ~= "handoff" then
+    say("Free some backpack space. I'll keep the remaining items for you.")
+  end
+  o.stage = "handoff"
+end
+
 local function advance(h, p, s, a, c, say)
   local o = s.order
   if not o then
@@ -960,6 +1081,20 @@ local function advance(h, p, s, a, c, say)
       end
     end
     return follow(a, s)
+  end
+  if o.bench then
+    if a.mate_error then
+      local why = a.mate_error
+      a.mate_error = nil
+      return finish(a, s, "Workshop trip stopped. " .. why, say)
+    end
+    if idle(a) and c.crafting_queue_size == 0 then
+      local result = Portable.step(p, c, o, say)
+      if result then
+        return finish(a, s, result, say)
+      end
+    end
+    return
   end
   if o.site then
     p = worksite(p, o.center)
@@ -1101,6 +1236,18 @@ local function advance(h, p, s, a, c, say)
   if a.mate_error then
     local reason = a.mate_error
     a.mate_error = nil
+    local blocked = reason == "supplies inaccessible" or reason == "production site unreachable"
+    local full = reason == "inventory_full" or reason == "backpack full"
+    if (o.action == "craft" or o.action == "bring") and (reason == "cannot_craft" or blocked or full) then
+      local notice = blocked and "I can't reach that source. I'll look for alternatives."
+        or full and "Free space in my backpack."
+        or "Checking the available craft batch again."
+      if o.notice ~= notice then
+        say(notice .. " The remaining order is queued.")
+      end
+      o.stage, o.retry, o.notice, o.missing = "waiting", game.tick + 300, notice, {}
+      return
+    end
     return finish(a, s, "Work stopped. " .. reason .. ".", say)
   end
   if o.stage == "searching" and game.tick < o.retry then
@@ -1130,6 +1277,27 @@ local function advance(h, p, s, a, c, say)
   if not idle(a) or c.crafting_queue_size > 0 then
     return
   end
+  if o.beacons and o.stage == "installing" then
+    local report = Beacons.step(p, c, o)
+    if report then
+      return finish(a, s, report, say)
+    end
+    return
+  end
+  if o.gift and (o.stage == "carrying" or o.stage == "handoff") then
+    local report = gift(p, c, o, say)
+    if report then
+      return finish(a, s, report, say)
+    end
+    return
+  end
+  if o.works and o.works.started then
+    local report = Civil.step(p, c, o, say)
+    if report then
+      return finish(a, s, report, say)
+    end
+    return
+  end
   if o.recovery then
     local before = o.stage
     local report = Recovery.step(p, c, o)
@@ -1156,6 +1324,31 @@ local function advance(h, p, s, a, c, say)
     plan = plan or S.plan(p, c, o)
     if searching(o, plan, say) then
       return
+    end
+    o.locked = plan.locked
+    if plan.locked then
+      local reason = "Queued until research unlocks " .. plan.locked .. "."
+      if o.notice ~= reason then
+        say(reason)
+      end
+      o.stage, o.retry, o.notice, o.missing = "waiting", game.tick + 300, reason, {}
+      return
+    end
+    plan = Portable.consider(p, c, o, plan, say)
+    S.share(p, c, o, plan, s.queue)
+    if o.replan then
+      o.replan = nil
+      local batches = {}
+      for _, task in ipairs(plan.crafts) do
+        batches[task.recipe] = (batches[task.recipe] or 0) + task.count
+      end
+      say(
+        ("Updated %d craft requests. Recipe runs: %s. Collect: %s."):format(
+          #o.requests,
+          msg(batches),
+          msg(plan.pickup)
+        )
+      )
     end
     local item = util.sorted_keys(plan.pickup)[1]
     if item then
@@ -1255,14 +1448,44 @@ local function advance(h, p, s, a, c, say)
       A.enqueue("main", task)
       return
     end
+    if task and Portable.start(p, c, o, task, say) then
+      return
+    end
+    if task and task.assembly_only then
+      return finish(a, s, "This recipe needs a powered workshop. Check parts and clearance.", say)
+    end
     if task then
       if o.stage ~= "crafting" then
         say("Crafting the parts.")
+      end
+      if o.action == "craft" then
+        task.allow_partial = true
       end
       o.stage, task.kind, task.mate = "crafting", "craft", true
       A.enqueue("main", task)
       return
     end
+  end
+  if o.beacons then
+    local report = Beacons.step(p, c, o)
+    if report then
+      return finish(a, s, report, say)
+    end
+    return
+  end
+  if o.gift then
+    local report = gift(p, c, o, say)
+    if report then
+      return finish(a, s, report, say)
+    end
+    return
+  end
+  if o.works then
+    local report = Civil.step(p, c, o, say)
+    if report then
+      return finish(a, s, report, say)
+    end
+    return
   end
   if o.refit then
     local done = Change.advance(p, c, o, say)
@@ -1299,6 +1522,12 @@ local function advance(h, p, s, a, c, say)
       journey = true,
     })
     return
+  end
+  if o.action == "kit" then
+    return finish(a, s, "Packed my workshop. " .. msg(o.need) .. ".", say)
+  end
+  if o.requests then
+    return finish(a, s, ("Done with %d craft requests. Carrying %s."):format(#o.requests, msg(o.need)), say)
   end
   if not o.build then
     return finish(a, s, "Done. Carrying " .. held(c, o.item) .. " " .. o.item .. ".", say)
@@ -1349,6 +1578,15 @@ end
 
 local function run(h, p, say)
   local s, c = state(), live()
+  local a = storage.agents.main
+  if a and a.meet_failed then
+    a.meet_failed = nil
+    say("I couldn't reach you. Resuming the job.")
+  end
+  local t = a and (a.task or a.tasks[1])
+  if t and t.rendezvous then
+    return
+  end
   if s and (s.owner ~= p.index or not c or c.surface ~= p.surface or c.force ~= p.force) then
     return
   end
@@ -1435,13 +1673,13 @@ function M.progress(p, proposal)
 end
 function M.tasks()
   local lines = {}
-  for i, t in ipairs(Queue.list(state())) do
+  for i, t in ipairs(Queue.list(state(), live())) do
     lines[#lines + 1] = ("%d. %s %s%s / %s"):format(
       i,
       t.action,
       t.item or "",
       t.count and " x" .. t.count or "",
-      t.stage
+      t.remaining and ("%s, %d left"):format(t.stage, t.remaining) or t.stage
     )
   end
   return #lines > 0 and table.concat(lines, "\n") or "No tasks."
@@ -1515,9 +1753,15 @@ function M.snapshot()
     field_repairs = true,
     redesign = true,
     selective_approval = true,
-    tasks = Queue.list(st),
+    tasks = Queue.list(st, live()),
     multitask = true,
     train_travel = true,
+    infrastructure = true,
+    delivery = true,
+    portable = true,
+    beacon_modules = true,
+    rendezvous = true,
+    shared_crafting = true,
     riding = storage.agents.main and storage.agents.main.ride ~= nil or false,
     immortal = true,
     recovery = true,

@@ -5,6 +5,10 @@ local B = require("modules.builder")
 local util = require("modules.util")
 local P = {}
 local labels = {
+  fortify = "Fortify",
+  rail = "Build railway",
+  freight = "Ore shuttle",
+  schedule = "Schedule train",
   line = "Build a line",
   row = "Build a row",
   optimize = "Optimize production",
@@ -19,6 +23,8 @@ local labels = {
   collect = "Collect",
   belt = "Pick up from belts",
   craft = "Handcraft",
+  hand = "Give from backpack",
+  bring = "Bring to player",
   spawn = "Join",
   follow = "Follow",
   stop = "Stop",
@@ -31,6 +37,9 @@ local function title(o)
   return name .. (o.item and "   /   " .. o.item or "")
 end
 local function steps(o)
+  if o.works then
+    return { "Gather", "Build", "Check service" }
+  end
   if o.refit then
     return { "Gather", "Position", "Dismantle and rebuild", "Verify production" }
   end
@@ -131,7 +140,9 @@ function P.describe(o, c, a, pending)
     r.detail = ("Checking parts before walking to (%g, %g)"):format(o.center.x, o.center.y)
   elseif stage == "waiting" then
     r.blocked = true
-    r.detail = "Need  " .. S.list(o.missing or {}) .. "    /    Checking every 5s"
+    r.detail = o.locked and "Waiting for research  " .. o.locked
+      or (not next(o.missing or {}) and o.notice or "Need  " .. S.list(o.missing or {}))
+        .. "    /    Checking every 5s"
   elseif (stage == "packing" or stage == "collecting") and t.kind == "mate_pickup" then
     local start = t.initial or 0
     local target = t.site and t.site.valid and t.site.position
@@ -201,7 +212,11 @@ function P.describe(o, c, a, pending)
     end
     count(r, have, total, "required items in backpack")
   end
-  r.phase = ("Step %d of %d    %s"):format(step, #list, r.blocked and "Waiting for supplies" or list[step])
+  r.phase = ("Step %d of %d    %s"):format(
+    step,
+    #list,
+    o.locked and "Waiting for research" or r.blocked and "Waiting for supplies" or list[step]
+  )
   if stage == "workshop" then
     r.phase = r.phase .. "    /    Build workshop"
   end
@@ -227,6 +242,51 @@ function P.describe(o, c, a, pending)
       or "Walking to the body"
     r.detail = ("Carrying %d stacks"):format(#o.cargo)
     r.path = "Return items to you"
+  end
+  if o.action == "craft" and not o.requests and inv then
+    local left = math.max(0, math.min(o.count, o.need[o.item] - S.amount(inv, o.item)))
+    r.title = ("Craft   /   %s   /   %d of %d"):format(o.item, o.count - left, o.count)
+  end
+  if o.requests then
+    r.title = ("Craft together   /   %d requests"):format(#o.requests)
+    r.path = o.replan and "Rechecking common ingredients after the current batch"
+      or "Targets    " .. S.list(o.need)
+  end
+  if o.gift and (stage == "handoff" or stage == "carrying") then
+    r.phase = stage == "carrying" and "Bringing items to you" or "Waiting for backpack space"
+    count(r, o.delivered or 0, o.count, "transferred")
+    r.path = "Hand to you"
+  end
+  if o.works and o.works.started then
+    local w = o.works
+    local row = w.rows[w.index]
+    r.phase = w.phase or "Walking to train"
+    r.path = row and row.name .. at(row.position) or "Check schedule"
+    count(r, w.index - 1, math.max(1, #w.rows), "placements")
+    if w.dispatched then
+      r.phase = "Checking first shipment"
+      r.path = w.arrived and "Unloading"
+        or w.loaded and "Return to depot"
+        or w.reached and "Loading ore"
+        or "Travel to mine"
+    end
+  end
+  if o.beacons and o.stage == "installing" then
+    r.phase = "Loading beacons"
+    count(r, (o.next_beacon or 1) - 1, #o.beacons, "beacons")
+    r.path = "Use reviewed empty slots"
+  end
+  if o.bench then
+    local bench = o.bench
+    r.phase = stage == "deploying" and "Setting up workshop"
+      or stage == "packing_kit" and "Packing machines and modules"
+      or "Three parallel assemblers"
+    count(r, bench.completed, bench.units * bench.yield, bench.recipe)
+    r.path = "Portable workshop    " .. S.list(bench.kit.goals)
+  end
+  if t.rendezvous then
+    r.phase = "Coming to you"
+    r.path = c and c.crafting_queue_size > 0 and "Handcrafting on the way" or "Resume current work"
   end
   if a and a.ride then
     r.phase = "Riding the train"

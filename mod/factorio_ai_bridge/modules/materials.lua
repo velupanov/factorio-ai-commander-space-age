@@ -13,12 +13,24 @@ M.amount = amount
 
 function M.simple(item)
   local pr = type(item) == "string" and prototypes.item[item]
-  return pr and pr.type == "item" and not pr.spoil_result and not pr.place_as_equipment_result
+  local extra = pr and (pr.type == "module" or pr.type == "repair-tool")
+    or item == "rail"
+    or item == "locomotive"
+    or item == "cargo-wagon"
+    or item == "firearm-magazine"
+    or item == "piercing-rounds-magazine"
+    or item == "uranium-rounds-magazine"
+  return pr and (pr.type == "item" or extra) and not pr.spoil_result and not pr.place_as_equipment_result
 end
 
-function M.recipe(force, name, machine)
+-- Carrying a stack need not make it safe to use as a recipe ingredient.
+function M.carry(item)
+  return type(item) == "string" and prototypes.item[item] ~= nil
+end
+
+function M.recipe(force, name, machine, include_locked)
   local r = force.recipes[name]
-  if not r or not r.enabled or #r.products ~= 1 or r.products[1].name ~= name then
+  if not r or (not r.enabled and not include_locked) or #r.products ~= 1 or r.products[1].name ~= name then
     return
   end
   local product = r.products[1]
@@ -129,12 +141,22 @@ end
 
 local function total(e, source, item)
   if source == "belt" or e.type == "transport-belt" then
+    if not M.simple(item) or prototypes.item[item].type == "item-with-entity-data" then
+      return 0
+    end
     return amount(e.get_transport_line(1), item) + amount(e.get_transport_line(2), item)
   end
   return amount(inventory(e, source), item)
 end
 
+local function unreachable(e, order)
+  local until_tick = order.unreachable and order.unreachable[e.unit_number]
+  return until_tick and game.tick < until_tick
+end
 local function available(e, order, item)
+  if unreachable(e, order) then
+    return 0
+  end
   local keep = order.reserve and order.reserve[e.unit_number]
   return math.max(0, total(e, order.source, item) - (keep and keep[item] or 0))
 end
@@ -144,6 +166,7 @@ end
 local function visible(e, order, zones)
   return e.valid
     and Factory.allowed(e)
+    and not unreachable(e, order)
     and e ~= order.exclude
     and e ~= order.station
     and not (order.protect and order.protect[e.unit_number])
@@ -246,7 +269,38 @@ local function configured(p, order, name)
 end
 
 M.configured = configured
-local function plan_for(p, c, order, direct_only)
+-- Expand each branch against the same stock ledger. Combine recipe runs only
+-- after rounding yields and consuming the surplus left by the previous branch.
+-- Order merged batches by dependencies, including those from a later branch.
+local function batches(force, plan)
+  local tasks, ordered, visiting, done = {}, {}, {}, {}
+  for _, task in ipairs(plan.crafts) do
+    local prev = tasks[task.recipe]
+    if prev then
+      prev.count = prev.count + task.count
+    else
+      tasks[task.recipe] = task
+    end
+  end
+  local function visit(name)
+    local task = tasks[name]
+    if not task or done[name] or visiting[name] then
+      return
+    end
+    visiting[name] = true
+    for _, ingredient in pairs(force.recipes[name].ingredients) do
+      visit(ingredient.name)
+    end
+    ordered[#ordered + 1] = task
+    done[name] = true
+  end
+  for _, task in ipairs(plan.crafts) do
+    visit(task.recipe)
+  end
+  plan.crafts = ordered
+end
+
+local function plan_for(p, c, order, direct_only, only, extra, portion)
   local inv = c and c.get_main_inventory()
   local sites = order.source and nearby(p, order, order.source) or {}
   -- Prefer stock already at the worksite. Count overlapping chests only once.
@@ -284,7 +338,11 @@ local function plan_for(p, c, order, direct_only)
     if n == 0 then
       return
     end
-    if order.source and M.simple(name) and not make then
+    if
+      order.source
+      and (M.simple(name) or (order.gift or order.action == "fetch" or order.action == "collect") and M.carry(name))
+      and not make
+    then
       if not crates[name] then
         local count = 0
         for _, e in ipairs(sites) do
@@ -339,6 +397,11 @@ local function plan_for(p, c, order, direct_only)
     local station = not direct_only and configured(p, order, name) or nil
     local machine = station and station.name or order.fabricate and "assembling-machine-1" or "character"
     local r, yield = M.recipe(p.force, name, machine)
+    local assembly_only = false
+    if not r and not station and order.portable_machine and machine == "character" then
+      r, yield = M.recipe(p.force, name, order.portable_machine)
+      assembly_only = r ~= nil
+    end
     if not direct_only and r and (order.fabricate or order.handcraft) and not path[name] then
       local count = math.ceil(n / yield)
       path[name] = true
@@ -346,9 +409,13 @@ local function plan_for(p, c, order, direct_only)
         need(ing.name, ing.amount * count)
       end
       path[name] = nil
-      plan.crafts[#plan.crafts + 1] = { recipe = name, count = count, station = station, fixed = station ~= nil }
+      plan.crafts[#plan.crafts + 1] =
+        { recipe = name, count = count, station = station, fixed = station ~= nil, assembly_only = assembly_only }
       stock[name] = stock[name] + count * yield - n
     else
+      if make and p.force.recipes[name] and not p.force.recipes[name].enabled then
+        plan.locked = plan.locked or name
+      end
       plan.missing[name] = (plan.missing[name] or 0) + n
     end
   end
@@ -358,12 +425,38 @@ local function plan_for(p, c, order, direct_only)
     need("assembling-machine-1", 1, false)
     path["assembling-machine-1"] = nil
   end
-  for _, name in ipairs(util.sorted_keys(order.need)) do
+  if order.tools then
+    for _, name in ipairs(util.sorted_keys(order.tools)) do
+      need(name, order.tools[name], false)
+    end
+  end
+  -- Keep finished requested products separate from consumable ingredients.
+  -- This also protects other targets while a blocked group makes partial progress.
+  local goals = util.sorted_keys(order.need)
+  if order.requests or portion then
+    for _, name in ipairs(goals) do
+      stock[name] = math.max(0, amount(inv, name) - order.need[name])
+    end
+  end
+  for _, name in ipairs(goals) do
     local gap = order.need[name] - amount(inv, name)
     if gap > 0 then
       plan.direct[name] = gap
     end
-    need(name, order.need[name], order.action == "craft")
+    if not only or only == name then
+      need(name, portion or order.requests and math.max(0, gap) or order.need[name], order.action == "craft")
+    end
+  end
+  if extra then
+    for _, name in ipairs(util.sorted_keys(extra)) do
+      -- A future explicit order asks for additional units. Existing finished
+      -- stock is not a new order. Only project common inputs and intermediates.
+      stock[name] = 0
+      need(name, extra[name], true)
+    end
+  end
+  if order.requests or extra then
+    batches(p.force, plan)
   end
   return plan
 end
@@ -375,11 +468,154 @@ function M.plan(p, c, order)
       return ready
     end
   end
-  return plan_for(p, c, order, false)
+  local plan = plan_for(p, c, order, false)
+  if order.action ~= "craft" or not next(plan.missing) or plan.searching then
+    return plan
+  end
+  local names = util.sorted_keys(plan.direct)
+  if order.requests then
+    for _, name in ipairs(names) do
+      local one = plan_for(p, c, order, false, name)
+      if not next(one.missing) and not one.searching and #one.crafts > 0 then
+        return one
+      end
+    end
+  end
+  -- Keep the original absolute target, including pre-order stock. Try just one
+  -- unit before looking for the largest feasible batch, so a blocked order
+  -- costs one extra probe per product. Each probe uses the same recipe ledger.
+  for _, name in ipairs(names) do
+    local upper = math.min(500, plan.direct[name] - 1)
+    if upper > 0 and p.force.recipes[name] and p.force.recipes[name].enabled then
+      local function probe(n)
+        local part = plan_for(p, c, order, false, name, nil, n)
+        if not part.searching and not next(part.missing) and #part.crafts > 0 then
+          part.portion = { item = name, count = n, remaining = plan.direct[name] - n }
+          return part
+        end
+      end
+      local best = probe(1)
+      if best then
+        local low = 1
+        while low < upper do
+          local mid = math.ceil((low + upper) / 2)
+          local part = probe(mid)
+          if part then
+            best, low = part, mid
+          else
+            upper = mid - 1
+          end
+        end
+        return best
+      end
+    end
+  end
+  -- Nothing can be made yet. Leave remote stock in place until it can
+  -- actually complete a batch. Keep local handoffs and kit planning working.
+  for name in pairs(plan.remote) do
+    plan.pickup[name] = nil
+  end
+  return plan
+end
+
+-- A building order retains its own bill, approval and site. While gathering,
+-- extend only purchases and intermediate batches it already needs. Future
+-- products are still made when their craft order actually runs.
+function M.share(p, c, o, plan, queue)
+  if
+    not (
+      o.handcraft
+      and (o.build or o.project or o.works or o.action == "bring")
+      and not o.fabricate
+      and not o.review
+      and queue
+      and #queue > 0
+    )
+    or next(plan.missing)
+    or plan.searching
+  then
+    return
+  end
+  local extra = {}
+  for _, entry in ipairs(queue) do
+    local job = entry.order
+    if job.action == "craft" and job.surface == o.surface and not entry.resume then
+      for _, r in ipairs(job.requests or { job }) do
+        extra[r.item] = (extra[r.item] or 0) + r.count
+      end
+      break
+    end
+  end
+  if not next(extra) then
+    return
+  end
+  local ok, joint = pcall(plan_for, p, c, o, false, nil, extra)
+  if not ok or joint.searching or next(joint.missing) then
+    return
+  end
+  for name, n in pairs(plan.pickup) do
+    if not extra[name] then
+      plan.pickup[name] = math.max(n, joint.pickup[name] or 0)
+    end
+  end
+  local task, combined = plan.crafts[1], joint.crafts[1]
+  if
+    task
+    and combined
+    and not extra[task.recipe]
+    and not o.need[task.recipe]
+    and combined.recipe == task.recipe
+    and combined.station == task.station
+    and combined.count > task.count
+  then
+    -- Do not pull a dependency ahead of the inputs needed for the larger batch.
+    local inv = c.get_main_inventory()
+    for _, i in pairs(p.force.recipes[task.recipe].ingredients) do
+      if amount(inv, i.name) < i.amount * combined.count then
+        return
+      end
+    end
+    task.count = combined.count
+  end
+end
+
+-- Transfer real stacks, including residual ammunition, health and equipment.
+-- transfer_stack can move only part of a stack even when it returns false.
+function M.transfer(from, into, item, count)
+  local moved = 0
+  for i = 1, #from do
+    local src = from[i]
+    if src.valid_for_read and src.name == item and src.quality.name == "normal" then
+      for pass = 1, 2 do
+        for j = 1, #into do
+          local dest = into[j]
+          if
+            (pass == 1 and dest.valid_for_read and dest.name == item and dest.quality.name == "normal")
+            or (pass == 2 and not dest.valid_for_read)
+          then
+            local before = src.count
+            dest.transfer_stack(src, math.min(before, count - moved))
+            local same = src.valid_for_read and src.name == item and src.quality.name == "normal"
+            moved = moved + before - (same and src.count or 0)
+            if moved >= count or (not same and src.valid_for_read) then
+              return moved
+            end
+            if not same then
+              break
+            end
+          end
+        end
+        if not src.valid_for_read then
+          break
+        end
+      end
+    end
+  end
+  return moved
 end
 
 local function move(from, into, item, n, belt)
-  if not from or not into or not M.simple(item) then
+  if not from or not into or not M.carry(item) then
     return 0
   end
   local count = math.min(n, amount(from, item), into.get_insertable_count(spec(item)))
@@ -387,6 +623,9 @@ local function move(from, into, item, n, belt)
     return 0
   end
   local stack = { name = item, quality = "normal", count = count }
+  if not belt and prototypes.item[item].type ~= "item" then
+    return M.transfer(from, into, item, count)
+  end
   local taken = belt and from.remove_item(stack) or from.remove(stack)
   if taken == 0 then
     return 0
@@ -427,7 +666,7 @@ function M.supplies(p, c, items)
     seen[e.unit_number] = true
   end
   for _, item in ipairs(items) do
-    if M.simple(item) then
+    if M.carry(item) then
       local count = 0
       for _, e in ipairs(sites) do
         count = count + total(e, "fetch", item)
@@ -556,6 +795,9 @@ function M.step(a, t, go)
   end
   if util.dist(c.position, e.position) > c.reach_distance - 0.5 then
     if go(a, t, e.position, math.max(1, c.reach_distance - 1)) == "failed" then
+      if t.unreachable and e.unit_number then
+        t.unreachable[e.unit_number] = game.tick + 3600
+      end
       if t.await_batch then
         return "failed", "production site unreachable"
       end

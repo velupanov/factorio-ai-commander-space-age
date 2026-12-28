@@ -48,13 +48,42 @@ Send more messages while work runs. Type `tasks` or `задачи` for the saved
 
 On the first playable ticks after loading, the mod indexes chests, machines, recipes, belts and eligible character corpses. It refreshes snapshots in batches. The model receives totals, example positions, open tasks and summaries of explored factories when you chat. It can request live inventory pages by item and surface. The engineer rechecks the actual inventory at pickup. Normal items can come from ordinary chests, storage and provider chests, machine outputs, transport belts and accessible character corpses. Requester and buffer chests and no-AI areas are excluded from collection. A production line still needs nearby continuous inputs, a power source and a physical route.
 
-There is no maximum pickup distance or walking deadline on the current surface. No cross-planet transport is provided. If a useful direct scheduled train is available, the engineer walks to the station, boards a free seat on a stationary automatic train and exits at a stop. A missed train leads to a walk. Ambiguous station names, passenger conditions, occupied seats and blocked paths can prevent a ride. The engineer leaves timetables, manual mode and freight alone. A stop request mid-ride takes effect at rest. The engineer is immune to normal damage. Player health and other entities are unaffected.
+There is no maximum pickup distance or walking deadline on the current surface. No cross-planet transport is provided. If a useful direct scheduled train is available, the engineer walks to the station, boards a free seat on a stationary automatic train and exits at a stop. A missed train leads to a walk. Ambiguous station names, passenger conditions, occupied seats and blocked paths can prevent a ride. Passenger rides leave timetables, manual mode and freight alone. A stop request mid-ride takes effect at rest. The engineer is immune to normal damage. Player health and other entities are unaffected.
 
 Type `recover` or `забери вещи` to bring back stacks from the nearest eligible character corpse. Use `recover 301 411` for a body within three tiles of a point. Only your own or unclaimed bodies are eligible. Original stacks keep their quality and settings. Free slots in both backpacks help with transfer. Stopping leaves carried stacks in his inventory. Use `recover` again to resume the handoff before sending him on other work.
 
+### Craft orders, deliveries and beacons
+
+- `craft repair-pack 100` or `Скрафти мне 100 ремкомплектов` requests 100 additional packs. Each order takes 1–500 items. If the recipe is locked, research it while the order waits. With only enough parts for 17, the engineer starts those 17 and keeps 83 on the work list. The game rechecks the ingredients as work finishes. Stock already in the backpack does not count toward the new order.
+- Consecutive craft requests on the same surface share a materials plan for up to 32 requests. The engineer counts common components once, includes extra output from multi-item recipes and finishes paid batches before recalculating. Other jobs keep their place. Use `tasks` to see how many units remain for each request.
+- `come` or `Иди ко мне` takes priority over the current walk. The engineer follows your moving character for this trip while a handcraft continues. The suspended job then resumes.
+- `hand repair-pack 100` walks over with up to 100 packs from the engineer's own backpack. `bring speed-module-2 12` asks him to gather 12 normal-quality modules, including stock in ordinary wooden chests, or make up the shortage if possible. Free inventory space if a delivery pauses.
+- `beacon speed-module-2 12` distributes **12 modules total** across compatible free slots, starting with the closest beacons. Add X and Y to choose a single beacon. The engineer shows the targets for local approval. He leaves occupied slots alone and rechecks the reviewed inventories before loading.
+
+Type `workshop` to prepare three portable assemblers, tier 2 when researched or tier 1 otherwise, plus six basic speed modules when supported and researched. He keeps the kit. For eligible solid recipes that take at least 30 seconds in total, the engineer estimates whether a temporary workshop would save time. He can also deploy it for supported machine-only recipes such as engine units. He looks for space near a powered pole within 96 tiles, takes available machines and speed modules or makes parts if worthwhile, feeds the three machines in parallel and packs his unchanged equipment when done. A changed or obstructed site can leave equipment on the ground. Work requires real parts and power.
+
+### Tracks, freight and defense
+
+| Command | What it does |
+| --- | --- |
+| `defense` or `У меня проблема с плеваками, что делать?` | Check nearby defenses and visible threats and suggest a side. This command only gives advice. |
+| `defense blueprint north` | Put a reusable wall and turret blueprint on an empty cursor. |
+| `defense mark north` | Mark the segment with 18 ghosts. An empty cursor can also receive the blueprint. Construction robots may begin immediately. |
+| `fortify` or `Укрепи мою базу` | Build one segment of 16 walls and two gun turrets. Load ten magazines into each. Repeat on another side or add a direction and center, for example `fortify west 300 104`. |
+| `rail 101 201 201 201` | Lay a dedicated two-way ground track with a stop at each end and paired signals. |
+| `freight iron-ore` | Find a surveyed ore patch and a powered connection near the player. Build a mine, power connection, track, stations and shuttle. Check for ore in the receiving chests. |
+| `freight iron-ore 433 195 300 104` | Search around X 433 Y 195 for ore and around X 300 Y 104 for base power. The last two coordinates are optional. Copper ore, coal and stone also work as `copper-ore`, `coal` and `stone`. |
+| `schedule X Y LOAD_X LOAD_Y UNLOAD_X UNLOAD_Y` | Select a stationary manual train by locomotive position and two uniquely named stops connected to rail. After approval, replace its timetable with full-load and empty-unload conditions and switch it to automatic. No passengers, schedule groups or interrupts are supported. |
+
+Freight uses two drills, two opposed locomotives, one wagon and two output chests. The train leaves the mine with at least 20 units of the requested ore and waits for an empty wagon at the base. Each locomotive starts with 50 coal. Keep the output chests draining and refuel as needed. For automatic siting, stand within 48 tiles of a powered pole. The search samples charted ore areas up to 3,000 tiles away. Give coordinates for an overlooked patch.
+
+The track planner tries dedicated straight and bent routes on surveyed ground. Allow at least 60 tiles for a straight line or 42 tiles on each axis for a right angle, with a combined limit of 4,096 tiles. Choose different endpoints if water, cliffs, existing tracks, buildings or protected areas block the route. There is no junction or bridge planner. Removing identified trees or rocks and changing an existing train schedule require local approval. Check fuel and connectivity when scheduling an existing train.
+
 ### Shared blueprints
 
-Automatic help starts after the first link and is saved. When you paste a blueprint, the engineer tracks the new building ghosts. Place a blueprint while another job runs to queue it. He collects components, uses ready or in-progress output, can supply an idle powered assembler that already has the matching recipe, and handcrafts eligible parts as a last resort. He pays the normal item cost at each ghost. A player or construction robot can finish other placements. Cancelled or already built ghosts are skipped.
+Type `ghosts` or `покажи призраков` for a fresh count across the current surface, including old and untracked placements. The model can page through coordinates with `ghost_search`. Use `blueprint help all` or `дострой все призраки` to adopt eligible building ghosts, including those placed before the first link. Repeating the command skips tracked work.
+
+Automatic help starts after the first link and is saved. The engineer tracks new building ghosts you place individually or by pasting a blueprint. Place a blueprint while another job runs to queue it. He collects components, uses ready or in-progress output, can supply an idle powered assembler that already has the matching recipe, and handcrafts eligible parts as a last resort. He pays the normal item cost at each ghost. A player or construction robot can finish other placements. Cancelled or already built ghosts are skipped.
 
 | Chat command | Result |
 | --- | --- |
@@ -62,7 +91,7 @@ Automatic help starts after the first link and is saved. When you paste a bluepr
 | `blueprint build` | Find a clear nearby spot, place the held blueprint and start helping. |
 | `blueprint build 140 30 slot 4` | Use a blueprint or active book page in backpack slot 4. |
 | `blueprint help` | Help with existing eligible ghosts within 48 tiles. Add X and Y to choose a different center. |
-| `blueprint off` or `blueprint on` | Disable or enable automatic help with future pastes. |
+| `blueprint off` or `blueprint on` | Disable or enable automatic help with future placements. |
 
 A stamp uses a configured cursor blueprint, active book page or listed backpack slot. Choose clear charted ground within 512 tiles, up to 500 buildings in an area up to 256 tiles wide and high. Stamp commands exclude tile blueprints and never force replacement. Automatic help with your own pastes covers normal-quality building ghosts in batches. Tiles, module delivery, special-quality buildings and remaining item requests are left to you or the robots. Only the bill, counts, positions and slot numbers are shared with the model. Blueprint strings, labels and tags stay in the game.
 
@@ -219,6 +248,8 @@ dist/venv/bin/mypy --check-untyped-defs companion/mac
 dist/venv/bin/python -m unittest discover -s companion/mac -v
 # Optional Docker tests with a local headless Factorio distribution
 dist/venv/bin/python companion/tests/smoke_engine.py --base-only --rail-only
+dist/venv/bin/python companion/tests/smoke_engine.py --base-only --freight-only
+dist/venv/bin/python companion/tests/smoke_engine.py --base-only --workshop-only
 dist/venv/bin/python companion/tests/smoke_engine.py --base-only --stock-only
 dist/venv/bin/python companion/tests/smoke_engine.py --base-only --field-only
 dist/venv/bin/python companion/tests/smoke_engine.py --base-only --redesign-only

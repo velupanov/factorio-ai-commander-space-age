@@ -5,6 +5,7 @@ local util = require("modules.util")
 local F = require("modules.factory_state")
 local S = require("modules.materials")
 local Scanner = require("modules.scanner")
+local World = require("modules.world_map")
 local P = {}
 local MAX = 500
 local function state(p)
@@ -84,6 +85,18 @@ end
 function P.snapshot(p)
   local st = state(p)
   local out = { auto = not st or st.auto, queued = st and #st.queue or 0, slots = {} }
+  local live = World.tools.ghost_search(p, {})
+  out.ghosts = {
+    total = live.total,
+    tiles = live.tiles,
+    tracked = live.tracked,
+    by_name = live.by_name,
+    need = live.need,
+    rows = {},
+  }
+  for i = 1, math.min(8, #live.rows) do
+    out.ghosts.rows[i] = live.rows[i]
+  end
   local project = st and st.queue[1]
   if project then
     out.total, out.built, out.skipped = project.total, project.built, project.skipped
@@ -171,9 +184,8 @@ function P.placed(p, e)
   end
   local stamp = st.stamp
   if not stamp or stamp.tick ~= e.tick then
-    if not p.is_cursor_blueprint() then
-      return
-    end
+    -- on_built_entity already identifies the placing player. Shift-click,
+    -- pipette and remote-view ghosts may have no blueprint on the cursor.
     stamp = { tick = e.tick, center = e.entity.position }
     st.stamp = stamp
   end
@@ -197,7 +209,10 @@ local function anchor(p, a)
     return
   end
   local pos = { x = a.x, y = a.y }
-  if util.dist(p.position, pos) <= 512 then
+  if
+    (a.op == "help" and math.abs(pos.x) < 1000000 and math.abs(pos.y) < 1000000)
+    or util.dist(p.position, pos) <= 512
+  then
     return pos
   end
 end
@@ -298,18 +313,14 @@ function P.submit(p, a)
     return { error = "range" }
   end
   local ghosts, at
-  if a.op == "help" then
+  if a.op == "help" or a.op == "help_all" then
     at = pos
     ghosts = p.surface.find_entities_filtered({
-      position = at,
-      radius = 48,
+      position = a.op == "help" and at or nil,
+      radius = a.op == "help" and 48 or nil,
       type = "entity-ghost",
       force = p.force,
-      limit = MAX + 1,
     })
-    if #ghosts > MAX then
-      return { error = "blueprint_size" }
-    end
   elseif a.op == "mark" or a.op == "build" then
     ghosts, at = place(p, a, pos)
     if not ghosts then
@@ -322,16 +333,45 @@ function P.submit(p, a)
   else
     return { error = "blueprint" }
   end
-  local q = project(p, at)
+  local q, first
+  local targets, already, need = 0, 0, {}
   for _, g in pairs(ghosts) do
-    add(p, st, q, g)
+    if g.unit_number and st.seen[g.unit_number] then
+      already = already + 1
+    else
+      if not q or q.total >= MAX then
+        q = project(p, a.op == "help_all" and g.position or at)
+      end
+      local before = q.total
+      add(p, st, q, g)
+      if q.total > before then
+        if before == 0 then
+          st.queue[#st.queue + 1] = q
+        end
+        local row = q.rows[q.total]
+        need[row.item] = (need[row.item] or 0) + row.count
+        first = first or row.pos
+        targets = targets + 1
+      end
+    end
   end
-  if q.total == 0 then
+  if targets == 0 then
+    if already > 0 then
+      return { started = true, tracked = already, targets = 0 },
+        ("Already helping with %d ghosts."):format(already)
+    end
     return { error = "no_ghosts", marked = a.op == "build" and #ghosts or nil }
   end
-  st.queue[#st.queue + 1] = q
-  return { started = true, queued = #st.queue, targets = q.total, need = q.bill, x = at.x, y = at.y },
-    ("Shared blueprint at (%g, %g). %d placements. Parts: %s."):format(at.x, at.y, q.total, S.list(q.bill))
+  return {
+    started = true,
+    queued = #st.queue,
+    targets = targets,
+    tracked = already,
+    need = need,
+    x = first.x,
+    y = first.y,
+  },
+    ("Shared blueprint at (%g, %g). %d placements. Parts: %s."):format(first.x, first.y, targets, S.list(need))
 end
 function P.next_order(p)
   local st = state(p)

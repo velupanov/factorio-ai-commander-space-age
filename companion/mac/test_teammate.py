@@ -9,7 +9,13 @@ import commander
 
 WORLD = {
     "surface": "nauvis",
-    "teammate": {"available": True, "ip": "not-a-fact", "stage": "waiting", "missing": {"coal": 10}},
+    "teammate": {
+        "available": True,
+        "delivery": True,
+        "ip": "not-a-fact",
+        "stage": "waiting",
+        "missing": {"coal": 10},
+    },
     "unlocked": dict.fromkeys(agent.UNLOCKS, True),
 }
 

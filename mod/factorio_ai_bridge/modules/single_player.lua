@@ -1,4 +1,5 @@
 -- The network session, voice requests and unapproved proposals are never saved.
+local Civil = require("modules.civil_works")
 local Preview = require("modules.plan_preview")
 local UI = require("modules.companion_ui")
 local Dialog = require("modules.dialog")
@@ -27,6 +28,11 @@ local commands_ru = {
   ["отменить"] = "cancel",
   ["стоп"] = "stop",
   ["стой"] = "stop",
+  ["иди ко мне"] = "come",
+  ["подойди ко мне"] = "come",
+  ["ко мне"] = "come",
+  ["come here"] = "come",
+  ["come to me"] = "come",
   ["очистить"] = "clear",
   ["дать недостающее"] = "give missing",
 }
@@ -193,6 +199,13 @@ local function action(p, id, text)
       end
     end
     local name, n = cmd:match("^give ([%w%-_]+) (%d+)$")
+    if cmd == "come" and owner == p.index then
+      UI.say(p, text, "You")
+      local result = Work.come(handlers, p)
+      say(p, result, text)
+      refresh(p)
+      return true
+    end
     if cmd == "tasks" or cmd == "задачи" or cmd == "очередь" then
       UI.say(p, Work.tasks())
       return true
@@ -343,6 +356,11 @@ local function snapshot(player)
 end
 
 local errors = {
+  beacon_slots = "Not enough empty compatible beacon slots. Check the target and module type.",
+  rail_route = "No clear, charted route. Try a different grid connection or track endpoints at least 60 tiles apart.",
+  ore = "No suitable explored solid resource patch. Specify the deposit coordinates.",
+  cursor_busy = "Empty your cursor for a reusable defense blueprint.",
+  train_changed = "Select a stationary manual train without passengers, interrupts or a group and two uniquely named connected stops.",
   corpse = "No eligible character corpse with items on this surface.",
   blueprint = "Hold a configured blueprint, select a book page or specify its backpack slot.",
   blueprint_size = "Choose a blueprint with 1 to 500 buildings and no tiles, up to 256 tiles wide or high.",
@@ -375,11 +393,24 @@ propose = function(h, p, a, expected)
     Preview.clear()
   end
   suggestion = nil
-  if a.action == "blueprint" then
+  if a.action == "come" then
     if not question or not thinking or submitted then
       return { error = "no_request" }
     end
-    local result, text = Blueprints.submit(p, a)
+    local text, started = Work.come(h, p)
+    if not started then
+      return { error = "surface" }
+    end
+    submitted = true
+    say(p, text)
+    return { started = true }
+  end
+  if a.action == "blueprint" or (a.action == "fortify" and (a.op == "mark" or a.op == "blueprint")) then
+    if not question or not thinking or submitted then
+      return { error = "no_request" }
+    end
+    local submit = a.action == "blueprint" and Blueprints.submit or Civil.mark
+    local result, text = submit(p, a)
     if result.started or result.marked then
       submitted = true
     end
@@ -417,10 +448,13 @@ propose = function(h, p, a, expected)
     if not expected then
       submitted = true
     end
-    local text, started, queued = Work.begin(h, p, o)
+    local text, started, queued, joined = Work.begin(h, p, o)
     if not started then
       say(p, text)
       return { error = "busy" }
+    end
+    if joined then
+      res = { combined = joined }
     end
     res.started, res.queued = not queued, queued
     if pending and o.action == "stop" then
@@ -532,6 +566,16 @@ local function dispatch(h, p, r, id, source)
   if cmd == "factory_floor" then
     assert(type(a.items) == "table" and #a.items <= 12)
     return Work.floor(p, a.items)
+  end
+  if cmd == "defense_scan" or cmd == "rail_overview" then
+    return Civil.read(p, cmd, a)
+  end
+  if cmd == "preview_freight" then
+    if a.action ~= "rail" and a.action ~= "freight" then
+      return { error = "item" }
+    end
+    local _, res = Work.prepare(h, p, a)
+    return res
   end
   if cmd == "repair_sites" then
     return Work.sites(p, a)

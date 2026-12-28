@@ -127,6 +127,10 @@ func TestMapTimeout(t *testing.T) {
 	normal := 650 * time.Millisecond
 	if firstReplyTimeout([]byte(`{"cmd":"map_search"}`), normal) != 15*time.Second ||
 		firstReplyTimeout([]byte(`{"cmd":"preview_redesign"}`), normal) != 15*time.Second ||
+		firstReplyTimeout([]byte(`{"cmd":"preview_freight"}`), normal) != 15*time.Second ||
+		firstReplyTimeout([]byte(`{"cmd":"ghost_search"}`), normal) != 15*time.Second ||
+		firstReplyTimeout([]byte(`{"cmd":"defense_scan"}`), normal) != 15*time.Second ||
+		firstReplyTimeout([]byte(`{"cmd":"rail_overview"}`), normal) != 15*time.Second ||
 		firstReplyTimeout([]byte(`{"cmd":"factory_lookup"}`), normal) != 15*time.Second ||
 		firstReplyTimeout([]byte(`{"cmd":"propose_tasks"}`), normal) != 15*time.Second ||
 		firstReplyTimeout([]byte(`{"cmd":"poll"}`), normal) != normal {

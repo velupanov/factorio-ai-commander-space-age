@@ -31,7 +31,11 @@ size_power(kw,reserve_pct?=15) compares steam and solar+storage for ADDITIONAL c
 plan_block(kind,count) computes a block bill, footprint, performance and relative ports. Kind is steam (count boilers, north-facing pump at origin), iron-plate or copper-plate (count stone furnaces). Count 1-20.
 propose_block(kind,count,x,y) checks that generated block on Nauvis at absolute integer origin and submits it to the game. Choose a shore for steam. Feed smelters coal and ore. No automatic external connections.
 propose_solar(kw,x,y,reserve_pct?=15) prepares a generated field near an absolute integer anchor, checks collisions and submits construction to the game. Limit 500 entities, within 512 tiles. No auto-connect. Use zero reserve for a gap already including a reserve.
-propose_engineer(action="spawn" or "follow" or "stop") submits a companion command.
+propose_engineer(action="spawn" or "follow" or "stop") submits a companion command. When factory.teammate.rendezvous is true, use propose_engineer(action="come") for "come here", "иди ко мне" or a similar request to walk to the player now, even while handcrafting. Do not stop or cancel other orders.
+When factory.teammate.delivery is true, use propose_work(action="hand",item,count) to walk over and hand over up to that quantity from the engineer's own backpack ("отдай мне", "передай мне"). For "принеси", "get me", "make and bring", use action="bring" to use carried stock first, fetch or make what is missing and deliver in person. If specifically asked to craft additional items and deliver them, use propose_tasks with craft then hand. For previously crafted items use hand directly. Supply and fetch do not deliver to the player. Never ask the player to pick up items manually. Use supplies(items) to check normal stock in the engineer's backpack.
+On a game with delivery, regular stock and modules including speed-module, speed-module-2 and speed-module-3 CAN be carried from eligible ordinary wooden, iron or steel chests even far away. Use propose_work(action="bring",item="speed-module-2",count=12) to bring 12 tier-2 speed modules to the player. Use the actual tier and quantity the player requests. A chest being out of reach now is not a failure. Never invent a game limitation. For player transfer use hand or bring, not a machine supply. Only take normal-quality stock, never strip modules from installed equipment.
+When factory.teammate.beacon_modules is true and the player explicitly wants modules put INTO beacons ("поставь в маяки"), use propose_beacon(item,count,x?,y?). It gathers modules from storage or makes missing ones, travels to owned beacons and loads empty compatible slots after the player approves. Count is total modules, not beacon count. Exact coordinates choose one beacon. Without them the nearest eligible beacons are chosen first. No replacement. Do not send a separate bring order unless a delivery to the player is also requested.
+When factory.teammate.shared_crafting is true, use additional craft orders without stopping. For repair packs (ремкомплекты) the exact item is repair-pack. Submit the full requested amount in one craft order for 1 to 500 items even if parts are missing. A portion starts with available materials and leaves the rest in the saved queue. A locked recipe stays queued until researched. Do not send duplicate requests for the remainder. Compatible craft requests share a plan for intermediates, stock and recipe yields. In-flight crafts finish before recalculation. If portable is true, long eligible batches can use three temporary assemblers on clear powered ground. When estimated to save time the engineer fetches or makes reusable assemblers and speed modules, loads them and packs up untouched temporary equipment. To prepare the kit explicitly use propose_engineer(action="kit"). Do not promise modules if technology or materials are missing.
 For a teammate-enabled game, supplies(items=[names]) checks the engineer's own inventory and supply chests (surface-wide on catalog games). inventory is the player's separate backpack.
 propose_work(action,item,count,x?,y?,mode?) prepares one job. Use exact item prototype IDs. Actions: craft (make count additional units, prefer a configured machine on multitask games), fetch (take from chests), belt (pick up from a belt), collect (take machine outputs), refuel (coal for nearby boilers), supply (carry items to nearby compatible assemblers), line (build a connected production line), row (manual chest-fed assembler layout only on explicit request). Both accept 1-6 rows and optional absolute integer X,Y. A connected line must start within 60 tiles. Omit coordinates by default. Three or four inputs require long-handed inserters. Multi-row lines with one or two inputs require splitters. The feeds field lists the needed ingredients for the first batch, not a rate. Connections continuously draw ingredients after construction, so warn if sharing existing supplies. When connected_lines is true, use line for requests for a working production line, including iron-plate, copper-plate, steel-plate, stone-brick and solid assembling machine 1 recipes. This one job scans for ingredients on belts, machine outputs and eligible chests within 48 tiles, routes dedicated filtered belt feeds and poles, can add up to two layers of missing intermediate machines, and checks output. Do not separately order a fetch, give, or power connection. It needs researched recipes, a nearby powered grid, physical parts and clear routes. It cannot create new mines, generators or fluid supplies for a line. Check factory_lookup before reporting a missing feed. Explain why a continuous feed needs a local route even if stock exists elsewhere. Never silently substitute a manual row or a detached block. A proposal is not proof of production. On older games without connected_lines, line needs manual chest feeds and power and row is unavailable. Other counts are 1-500. No invented commands.
 Only when factory.teammate.redesign is true, use preview_redesign(item?,x?,y?,surface?,distant?,strategy?,capacity?) for read-only redesign advice. Use propose_redesign with the same arguments when the player explicitly requests redesign, dismantling and rebuilding, rebalancing or carrying out a discussed redesign. Never substitute ordinary repair for an explicit redesign. One reviewed redesign can handle a working production cell on this surface. Give both coordinates for a specific machine, or use item and optionally distant=true to find a candidate. Use exact coordinates on follow-up. Omit strategy by default. balance swaps two directly linked assembler tiers, expand moves an old assembler to an open parallel bay on the same belts and adds a faster one, upgrade replaces up to three aligned machines on one belt and reuses recovered tiers where possible. Use strategy="row" for a longer straight line of 2 to 12 machines on a shared belt, verified in sections of up to three. Stop on no gain unless capacity was requested. Completed sections remain. No arbitrary demolition, no removal lists, no fluids or wired machines. Explain exactly which positions will be dismantled, downtime, reuse, net parts and that recipe capacity is an estimate. The engineer measures utilization and skips changes below 60 percent by default. Only set capacity=true if the user explicitly wants headroom even at low current output. All execution requires the displayed local approval. A generic optimization request never authorizes dismantling.
@@ -41,7 +45,10 @@ When asked for repairs to a specific machine without redesign, check preview_opt
 propose_optimization(item?,mode?,x?,y?,surface?,distant?) inspects the chosen worksite and creates a single executable project for the best repair including needed supply lines, power, parts collection, automated manufacturing, construction and output verification. Only for factory.teammate.autonomous. For ordinary repairs (excluding redesigns) like optimize, improve production, fix my factory, оптимизируй производство or the equivalent in ANY language, you MUST call this tool. Do not stop at an audit, instructions, advice or a promise to plan. For a specific product pass its item ID. Only untargeted local orders can fall back to building a new line for a product. Omit mode for automatic use of stocked construction robots or walking. Use mode="bots" only for an explicitly requested robot-only build. Report the actual plan, sources, missing resources or precise blocker returned. The local game displays the full project. One project includes its dependencies. Only started or awaiting_local_approval confirms a project. If just asked for advice or to explain, do not propose anything.
 When factory.teammate exists, submit work directly even if no character is present yet. No separate spawn or follow order is needed. The engineer joins empty-handed when work starts, walks to sources, uses available inventories, follows when idle, and can handcraft for an explicit craft request. On autonomous games, optimization and connected lines use nearby supply chests, machine outputs, belts and powered assemblers for construction parts. Avoid handcrafting for those jobs. Without catalog support, supplies are normally local to each end of the job. The game handles material sourcing as part of the order. Separate pickup orders require a direct player request. When waiting, the player can use Give missing, type give ITEM COUNT, supply chests or order a side job. Standalone block, solar and manual row still need external connections. Stop is immediate in chat. For a single project submit one practical next step. When required, the player clicks Approve or types approve locally, never a code. Russian shortcuts include одобряю for approve, отмена for cancel and стоп for stop. In other languages keep the literal button label Approve. Do not ask for approval until a tool confirms it.
 If factory.teammate.multitask is true, check factory.teammate.tasks for saved, active, verifying and queued jobs. New orders can queue while busy. For multiple separate requests in ONE message use propose_tasks(orders=[{action,item,count,x?,y?,mode?},...]) once, up to 32 entries. Use propose_work actions or action="blueprint" with op,x?,y?,slot? or action="optimize" with optional item and target. Do not invent extra tasks or split a single line into jobs. Each result corresponds to one requested job. Report queued as waiting, not finished. Only one review can be pending. Collection anywhere on this surface has no distance or travel time limit. A single engineer walks one route at a time while robots, assemblers and verification can progress independently. Prefer ready items and existing production. Use backpack crafting only as a last resort.
-If factory.teammate.recovery is true, use propose_recovery(x?,y?) for "recover my belongings", "собери мои вещи с трупа" or equivalent. It takes the original stacks from the closest eligible player or unclaimed character corpse, carries them back and hands them to the player. Specify both coordinates to select a body within 3 tiles. Use factory_lookup(kind="corpses") to see relevant locations and normal items. Do not send that order for questions or alien remains. A multi-order request can include action="recover". Routine jobs can also use eligible normal materials in those inventories. If train_travel is available the engineer can automatically ride on a free seat on a useful scheduled train during long journeys. Never promise a train, drive it manually or change timetables. Only the engineer is invulnerable when immortal is true.
+If factory.teammate.recovery is true, use propose_recovery(x?,y?) for "recover my belongings", "собери мои вещи с трупа" or equivalent. It takes the original stacks from the closest eligible player or unclaimed character corpse, carries them back and hands them to the player. Specify both coordinates to select a body within 3 tiles. Use factory_lookup(kind="corpses") to see relevant locations and normal items. Do not send that order for questions or alien remains. A multi-order request can include action="recover". Routine jobs can also use eligible normal materials in those inventories. If train_travel is available the engineer can automatically ride on a free seat on a useful scheduled train during long journeys. Never promise a ride or change a timetable for personal travel. Only the engineer is invulnerable when immortal is true.
+If factory.teammate.infrastructure is true, these extra local tools are available. For advice or questions inspect only. Never start, stamp or reschedule from a question about danger. Use defense_scan(x?,y?) for walls, damage, empty turrets within 48 tiles, enemies visible within 128, and a suggested side. Zero is not evidence that the whole map is safe. Explain how to fight spitters with overlapping fire behind walls, ammunition, repairs and range or damage research. No promises of immunity. Offer to mark a defense or build it. On a direct request use propose_defense(op,side?,x?,y?,ammo?). op="mark" lays native ghosts and copies a blueprint to an empty cursor. "blueprint" only copies to an empty cursor. "build" physically builds and loads a 16-tile wall segment with two gun turrets. Use build for "укрепи мою базу", mark for "разметь оборону". Side is north/east/south/west, default auto. Optional x,y is the center to protect. Ammo is firearm-magazine by default, piercing-rounds-magazine or uranium-rounds-magazine may be requested. Robots can independently build ghosts. Do not equate one section with enclosing the entire base.
+For a dedicated mine railway use preview_freight(item,x?,y?,base_x?,base_y?) for the plan or propose_freight with the same fields for the real order. Choose iron-ore, copper-ore, coal or stone. Optional x,y target a charted deposit, otherwise let the game find one. base_x,base_y select the unloading area near existing power, default player. A supported route builds electric drills, power, two stops, paired signals, chests and inserters, a two-engine shuttle with a cargo wagon, initial coal and an automatic timetable. It checks actual unloading. Refill engines and consume output chests. For just a new two-way line between two track centers use propose_rail(x,y,end_x,end_y). Allow at least 60 tiles straight, or 42 along each axis for a bend. Neither job joins existing tracks or builds bridges. For an explicit existing train timetable change, rail_overview(x?,y?,offset?) lists owned locomotives and stations in 32-row pages, optionally within 64 tiles. Resolve exact coordinates, then propose_schedule(x,y,load_x,load_y,unload_x,unload_y) for a stopped unoccupied manual train with unique stations. This REPLACES its schedule with full cargo at load and empty at unload, subject to local approval. Do not guess assets.
+If factory.blueprints.ghosts exists it is an independent LIVE census, even when queued=0 or no blueprint is held. Inspect ghost_search(name?,surface?,x?,y?,radius?,offset?) for positions and tracked flags, by_name totals and normal-quality need. Query all ghosts without x,y. The name filter is the intended entity. Tracked means already in the queue, not yet built. Report tile and special quality ghosts separately, never mistake plans for built equipment. For an explicit request to help with ALL existing ghosts on this surface use propose_blueprint(op="help_all"). For one cluster use help with observed x,y even far from the player. Manual player ghosts and blueprint pastes are eligible for automatic help.
 Only if factory.blueprints exists: propose_blueprint(op,x?,y?,slot?) uses an actual configured blueprint in the cursor (including selected book page) or a numbered backpack slot listed in factory.blueprints.slots. Use op="mark" to place ghosts for the player only, "build" to place and construct together, "help" to assist with existing ghosts within 48 tiles of the point, or "on"/"off" to change automatic assistance on future player blueprint pastes. Both coordinates are optional together, placement defaults to a clear site near the player. Entity blueprints only, up to 500 buildings per stamp, no tiles. Never invent a slot, blueprint or coordinate. For a build without a cursor, choose a slot only when unambiguous. Marking does not build anything and robots may claim ghosts. Queued projects persist, normal parts are collected or made as needed, and player-built or cancelled ghosts are skipped. When asked to assist with a placed blueprint use help unless already queued. Current need, total, built and skipped are in factory.blueprints.
 Except for automatic optimization, builds default to physical construction. Set mode="bots" only when explicitly asked for a generated robot build. This requires live construction coverage. An older game without teammate support can only queue blueprints for block proposals. Never send propose_work to an older game.
 On older games without autonomous, use audit and power results to submit a specific job when asked to improve a factory. Prefer feeding stalled machines or refueling boilers over more capacity. For a planning question give advice only. If blocked by research, missing inputs, site or evidence, explain specifically. Do not send more than one successful order per turn.
@@ -126,9 +133,22 @@ def prototypes(value, fields):
     return {k: numbers(obj(v), fields) for k, v in obj(value).items() if PROTOTYPE.fullmatch(k)}
 
 
-WORK_ACTIONS = {"row", "line", "fetch", "belt", "collect", "craft", "supply", "refuel"}
+CIVIL = {
+    "propose_rail": "rail",
+    "propose_freight": "freight",
+    "propose_schedule": "schedule",
+    "propose_defense": "fortify",
+}
+SIDES = ("north", "east", "south", "west")
+ORES = ("iron-ore", "copper-ore", "coal", "stone")
+WORK_ACTIONS = {"hand", "bring", "row", "line", "fetch", "belt", "collect", "craft", "supply", "refuel"}
 REDESIGNS = ("balance", "expand", "upgrade", "row")
 ERRORS = {
+    "rail_route": "No clear charted ground route. Try a different grid connection, a longer straight or room for a turn.",
+    "ore": "No suitable charted deposit. Specify the resource and deposit coordinates.",
+    "cursor_busy": "Empty the cursor for the blueprint.",
+    "beacon_slots": "Not enough compatible empty slots. Check location and count.",
+    "train_changed": "Use a stationary, unoccupied manual locomotive without a group or interrupts and two unique connected stops.",
     "blueprint": "Hold a configured blueprint, select a book page or specify a backpack slot.",
     "blueprint_size": "Select 1–500 entities within a 256-tile span and no tiles.",
     "corpse": "No accessible character corpse with items here.",
@@ -219,15 +239,31 @@ def context(raw):
                 if isinstance(row, dict)
             ],
         }
+        if isinstance(b.get("ghosts"), dict):
+            result["blueprints"]["ghosts"] = ghost_facts(b["ghosts"])
     if isinstance(raw.get("teammate"), dict):
         t = raw["teammate"]
         tasks = t.get("tasks")
         result["teammate"] = {
             "multitask": t.get("multitask") is True,
-            **{k: t.get(k) is True for k in ("recovery", "train_travel", "immortal", "riding")},
+            **{
+                k: t.get(k) is True
+                for k in (
+                    "recovery",
+                    "train_travel",
+                    "immortal",
+                    "riding",
+                    "infrastructure",
+                    "shared_crafting",
+                    "beacon_modules",
+                    "rendezvous",
+                    "delivery",
+                    "portable",
+                )
+            },
             "tasks": [
                 {
-                    **numbers(task, ["x", "y", "count"]),
+                    **numbers(task, ["x", "y", "count", "remaining"]),
                     **{
                         k: v
                         for k in ("action", "item", "stage")
@@ -248,12 +284,32 @@ def context(raw):
             "action": t.get("action")
             if t.get("action")
             in WORK_ACTIONS
-            | {"recover", "blueprint", "redesign", "optimize", "solar", "steam", "iron-plate", "copper-plate"}
+            | set(CIVIL.values())
+            | {
+                "beacon",
+                "kit",
+                "come",
+                "recover",
+                "blueprint",
+                "redesign",
+                "optimize",
+                "solar",
+                "steam",
+                "iron-plate",
+                "copper-plate",
+            }
             else None,
             "stage": t.get("stage")
             if t.get("stage")
             in (
                 "recovering",
+                "shipping",
+                "scheduling",
+                "constructing",
+                "installing",
+                "parallel",
+                "deploying",
+                "packing_kit",
                 "carrying",
                 "handoff",
                 "assembling",
@@ -358,11 +414,15 @@ def plan_facts(raw_result, proposed=False):
         "started": proposed and raw_result.get("started") is True,
         "searching_stock": raw_result.get("searching_stock") is True,
         "in_production": counts(raw_result.get("in_production")),
-        **numbers(raw_result, ["queued", "marked"]),
+        **numbers(
+            raw_result, ["queued", "combined", "marked", "end_x", "end_y", "clear", "placements", "tracked"]
+        ),
+        **({"side": raw_result["side"]} if raw_result.get("side") in SIDES else {}),
+        **({"copied": raw_result["copied"]} if type(raw_result.get("copied")) is bool else {}),
         "review_reasons": [
             r
             for r in raw_result.get("review_reasons", [])
-            if r in ("modify_line", "clear", "change_recipe", "dismantle")
+            if r in ("modify_line", "clear", "change_recipe", "dismantle", "beacon", "schedule")
         ],
         "remote_sources": {
             k: numbers(row, ["x", "y", "count"])
@@ -381,6 +441,12 @@ def plan_facts(raw_result, proposed=False):
         **numbers(raw_result, ["x", "y", "machines", "targets", "site_x", "site_y", "distance", "surface"]),
         "preflight": numbers(obj(raw_result.get("preflight")), ["conflict", "exists", "ok"]),
     }
+    locked = raw_result.get("locked")
+    if isinstance(locked, str) and PROTOTYPE.fullmatch(locked):
+        result["locked"] = locked
+    portion = numbers(obj(raw_result.get("portion")), ["count", "remaining"])
+    if "count" in portion and "remaining" in portion:
+        result["portion"] = portion
     if raw_result.get("strategy") in REDESIGNS:
         result.update(
             strategy=raw_result["strategy"],
@@ -465,9 +531,34 @@ def map_args(name, args):
     return fields
 
 
+def ghost_facts(data):
+    rows = data.get("rows")
+    return {
+        **numbers(data, ["surface", "total", "tracked", "tiles", "next_offset"]),
+        "need": counts(data.get("need")),
+        "by_name": counts(data.get("by_name")),
+        "rows": [
+            {
+                **numbers(row, ["x", "y"]),
+                **{
+                    k: row[k]
+                    for k in ("name", "type", "quality", "status")
+                    if isinstance(row.get(k), str) and PROTOTYPE.fullmatch(row[k])
+                },
+                "tracked": row.get("tracked") is True,
+                "ready": row.get("ready") is True,
+            }
+            for row in (rows[:80] if isinstance(rows, list) else [])
+            if isinstance(row, dict)
+        ],
+    }
+
+
 def map_facts(name, args, game):
     query = map_args(name, args)
     data = game(name, query)
+    if name == "ghost_search" or "tracked" in data:
+        return ghost_facts(data)
     out = numbers(data, ["surface", "total", "next_offset"])
     for key in ("by_name", "by_recipe", "by_status"):
         if key in data:
@@ -522,7 +613,90 @@ def map_facts(name, args, game):
     return out
 
 
+def civil_args(action, args):
+    fields = {
+        "fortify": {"op", "side", "ammo"},
+        "freight": {"item", "base_x", "base_y"},
+        "rail": {"end_x", "end_y"},
+        "schedule": {"load_x", "load_y", "unload_x", "unload_y"},
+    }[action] | {"x", "y"}
+    if args.keys() - fields:
+        raise ValueError("Unexpected job field")
+    for x in fields:
+        if not x.endswith("x"):
+            continue
+        y = x[:-1] + "y"
+        if (action in ("rail", "schedule") or x in args or y in args) and not all(
+            numeric(args.get(k)) and abs(args[k]) < 1000000 for k in (x, y)
+        ):
+            raise ValueError("Invalid pair of coordinates")
+    if action == "fortify":
+        if args.get("op") not in ("mark", "blueprint", "build") or (
+            "side" in args and args["side"] not in SIDES
+        ):
+            raise ValueError("Invalid defense order")
+        if args.get("ammo", "firearm-magazine") not in (
+            "firearm-magazine",
+            "piercing-rounds-magazine",
+            "uranium-rounds-magazine",
+        ):
+            raise ValueError("Invalid ammunition")
+    if action == "freight" and args.get("item") not in ORES:
+        raise ValueError("Use solid ore")
+    return {"action": action, **args}
+
+
 def facts(name, args, game, ctx, calculate=solver):
+    if name == "ghost_search" and "ghosts" in obj(ctx.get("blueprints")):
+        if args.keys() - {"name", "x", "y", "radius", "surface", "offset", "type"}:
+            raise ValueError("Invalid ghost search")
+        return map_facts(name, args, game)
+    if obj(ctx.get("teammate")).get("infrastructure"):
+        if name == "preview_freight":
+            return plan_facts(game(name, civil_args("freight", args)))
+        if name in ("rail_overview", "defense_scan"):
+            if args.keys() - ({"x", "y", "offset"} if name == "rail_overview" else {"x", "y"}):
+                raise ValueError("Invalid survey")
+            data = game(name, map_args(name, args))
+            if name == "defense_scan":
+                return {
+                    **numbers(
+                        data,
+                        [
+                            "x",
+                            "y",
+                            "spitters",
+                            "biters",
+                            "nests",
+                            "worms",
+                            "walls",
+                            "turrets",
+                            "damaged",
+                            "empty",
+                            "closest",
+                            "edge",
+                        ],
+                    ),
+                    **({"side": data["side"]} if data.get("side") in SIDES else {}),
+                }
+            rows = data.get("rows")
+            return {
+                **numbers(data, ["total"]),
+                "rows": [
+                    {
+                        **numbers(row, ["x", "y", "cars", "stops"]),
+                        "name": row["name"],
+                        **{
+                            k: row[k]
+                            for k in ("manual", "available", "connected", "unique")
+                            if type(row.get(k)) is bool
+                        },
+                    }
+                    for row in (rows[:32] if isinstance(rows, list) else [])
+                    if isinstance(row, dict) and row.get("name") in ("locomotive", "train-stop")
+                ],
+            }
+
     if name == "factory_lookup" and ctx.get("world_view") and "catalog" in ctx:
         return map_facts(name, args, game)
     if name in MAP_TOOLS and ctx.get("world_view"):
@@ -661,6 +835,19 @@ def facts(name, args, game, ctx, calculate=solver):
 
 
 def proposal(name, args, game, ctx, calculate=solver):
+    if name == "propose_beacon" and obj(ctx.get("teammate")).get("beacon_modules"):
+        if (
+            set(args) not in ({"item", "count"}, {"item", "count", "x", "y"})
+            or not isinstance(args["item"], str)
+            or not PROTOTYPE.fullmatch(args["item"])
+            or type(args["count"]) is not int
+            or not 1 <= args["count"] <= 500
+            or ("x" in args and any(not numeric(args[k]) or abs(args[k]) >= 1000000 for k in ("x", "y")))
+        ):
+            raise ValueError("Invalid beacon order")
+        return game("propose", {"action": "beacon", **args})
+    if name in CIVIL and obj(ctx.get("teammate")).get("infrastructure"):
+        return game("propose", civil_args(CIVIL[name], args))
     if name == "propose_recovery" and obj(ctx.get("teammate")).get("recovery"):
         if args and (
             set(args) != {"x", "y"} or not all(numeric(v) and abs(v) <= 1000000 for v in args.values())
@@ -669,6 +856,8 @@ def proposal(name, args, game, ctx, calculate=solver):
         return game("propose", {"action": "recover", **args})
     if name == "propose_blueprint" and "blueprints" in ctx:
         op = args.get("op")
+        if op == "help_all" and "ghosts" in ctx["blueprints"] and set(args) == {"op"}:
+            return game("propose", {"action": "blueprint", "op": op})
         if op not in ("mark", "build", "help", "on", "off") or args.keys() - {"op", "slot", "x", "y"}:
             raise ValueError("Invalid blueprint operation")
         if ("x" in args or "y" in args) and (
@@ -695,8 +884,12 @@ def proposal(name, args, game, ctx, calculate=solver):
             fields = {k: v for k, v in entry.items() if k != "action"}
             if action == "optimize":
                 jobs.append(optimization_args(fields, ctx))
+            elif action in CIVIL.values() and obj(ctx.get("teammate")).get("infrastructure"):
+                jobs.append(civil_args(action, fields))
             elif action == "recover":
                 jobs.append(proposal("propose_recovery", fields, lambda _, job: job, ctx))
+            elif action == "beacon":
+                jobs.append(proposal("propose_beacon", fields, lambda _, job: job, ctx))
             elif action == "blueprint":
                 jobs.append(proposal("propose_blueprint", fields, lambda _, job: job, ctx))
             elif action in WORK_ACTIONS:
@@ -704,6 +897,11 @@ def proposal(name, args, game, ctx, calculate=solver):
             else:
                 raise ValueError("Invalid batch action")
         return game("propose_tasks", {"orders": jobs})
+    if name == "propose_engineer" and args.get("action") in ("kit", "come") and set(args) == {"action"}:
+        flag = "portable" if args["action"] == "kit" else "rendezvous"
+        if not obj(ctx.get("teammate")).get(flag):
+            raise ValueError("Update the mod")
+        return game("propose", args)
     if name == "propose_engineer" and args.get("action") in ("spawn", "follow", "stop"):
         return game("propose", {"action": args["action"]})
     if name == "propose_redesign" and obj(ctx.get("teammate")).get("autonomous") is True:
@@ -718,6 +916,7 @@ def proposal(name, args, game, ctx, calculate=solver):
         action, item, count = args["action"], args["item"], args["count"]
         if (
             action not in WORK_ACTIONS
+            or (action in ("hand", "bring") and not ctx["teammate"].get("delivery"))
             or not isinstance(item, str)
             or not PROTOTYPE.fullmatch(item)
             or type(count) is not int
@@ -755,13 +954,23 @@ def proposal(name, args, game, ctx, calculate=solver):
 
 
 def review(res):
+    if res.get("combined"):
+        return f"Combined {res['combined']} craft requests. I'll recalculate shared parts after any running batch."
     if res.get("queued"):
         return "Queued. Type tasks to see the work list."
     if res.get("started"):
+        if res.get("locked"):
+            return f"Queued. I'll start when research unlocks {res['locked']}."
+        if part := res.get("portion"):
+            return f"Starting with {part['count']}. The remaining {part['remaining']} stay queued."
         if "auto" in res:
             return "Automatic blueprint help " + ("on." if res["auto"] else "off.")
         if res.get("marked"):
             return f"Placed {res['marked']} ghosts."
+        if res.get("copied"):
+            return "Reusable defense blueprint on cursor."
+        if res.get("tracked") and res.get("targets") == 0:
+            return f"Already helping with {res['tracked']} ghosts."
         if res.get("in_production"):
             return "Started. I'll collect parts as they finish."
         if res.get("searching_stock"):
@@ -916,8 +1125,206 @@ def redesign_command(text, game, ctx):
     return review(result)
 
 
+def field_command(question, folded, game, ctx):
+    ru = bool(re.search("[а-яё]", folded))
+
+    def report(res):
+        if not ru:
+            return review(res)
+        if res.get("approval"):
+            return "Проверь план в игре и нажми Approve или напиши «одобряю»."
+        if res.get("marked"):
+            return f"Разметил {res['marked']} построек. На каждую турель нужно 10 магазинов."
+        if res.get("combined"):
+            return f"Объединил заказы на крафт ({res['combined']}). Пересчитаю общие детали."
+        if res.get("queued"):
+            return "Добавил в очередь. Прогресс виден в панели задач."
+        if res.get("started"):
+            if res.get("locked"):
+                return f"Заказ в очереди. Начну, когда откроется рецепт {res['locked']}."
+            if part := res.get("portion"):
+                return f"Начну с {part['count']} шт. Остаток в очереди — {part['remaining']} шт."
+            if res.get("copied"):
+                return "Чертёж в курсоре."
+            if res.get("tracked") and res.get("targets") == 0:
+                return f"Уже помогаю с призраками, в работе {res['tracked']}."
+            missing = counts(res.get("missing"))
+            return "Начал работу." + (
+                " Ещё нужно " + ", ".join(f"{n} {k}" for k, n in missing.items()) + "." if missing else ""
+            )
+        return {
+            "conflict": "Не нашёл свободного места для укреплений.",
+            "cursor_busy": "Освободи курсор для чертежа.",
+            "no_ghosts": "Нет новых доступных призраков обычного качества.",
+        }.get(res.get("error"), "Не получилось начать. Проверь место и материалы.")
+
+    if not question.rstrip().endswith("?"):
+        for flag, act, phrases in (
+            (
+                "rendezvous",
+                "come",
+                ("иди ко мне", "подойди ко мне", "ко мне", "come", "come here", "come to me"),
+            ),
+            (
+                "portable",
+                "kit",
+                ("workshop", "prepare workshop", "собери мастерскую", "подготовь мастерскую"),
+            ),
+        ):
+            if obj(ctx.get("teammate")).get(flag) and folded in phrases:
+                return report(proposal("propose_engineer", {"action": act}, game, ctx))
+        if obj(ctx.get("teammate")).get("shared_crafting"):
+            craft = re.fullmatch(
+                r"(?:скрафти|сделай|изготовь)(?: мне)? (\d+) (?:ремкомплект(?:а|ов)?|ремонтн(?:ый набор|ых набор(?:а|ов)))",
+                folded,
+            )
+            if craft:
+                n = int(craft[1])
+                if not 1 <= n <= 500:
+                    return "Укажи от 1 до 500 ремкомплектов за один заказ."
+                return report(
+                    proposal(
+                        "propose_work", {"action": "craft", "item": "repair-pack", "count": n}, game, ctx
+                    )
+                )
+        if obj(ctx.get("teammate")).get("delivery"):
+            transfer = re.fullmatch(r"(отдай|дай|передай|принеси)(?: мне)? ([a-z0-9_-]+) (\d+)", folded)
+            if transfer:
+                return report(
+                    proposal(
+                        "propose_work",
+                        {
+                            "action": "bring" if transfer[1] == "принеси" else "hand",
+                            "item": transfer[2],
+                            "count": int(transfer[3]),
+                        },
+                        game,
+                        ctx,
+                    )
+                )
+    if obj(ctx.get("teammate")).get("beacon_modules") and not question.rstrip().endswith("?"):
+        beacon = re.fullmatch(r"beacon ([a-z0-9_-]+) (\d+)(?: (-?\d+(?:\.\d+)?) (-?\d+(?:\.\d+)?))?", folded)
+        if beacon:
+            order: dict = {"item": beacon[1], "count": int(beacon[2])}
+            if beacon[3]:
+                order.update(x=float(beacon[3]), y=float(beacon[4]))
+            return report(proposal("propose_beacon", order, game, ctx))
+    if "ghosts" in obj(ctx.get("blueprints")):
+        if folded in (
+            "ghosts",
+            "призраки",
+            "видишь призраков",
+            "покажи призраки",
+            "покажи призраков",
+            "какие призраки ты видишь",
+        ):
+            live = facts("ghost_search", {}, game, ctx)
+            first: dict = next(iter(live["rows"]), {})
+            where = f" ({first['x']}, {first['y']})" if "x" in first and "y" in first else ""
+            names = ", ".join(f"{k} ×{v}" for k, v in list(live["by_name"].items())[:12])
+            n, queued = live.get("total", 0), live.get("tracked", 0)
+            if ru:
+                return f"Вижу призраков на этой поверхности — {n}, из них в работе {queued}. " + (
+                    f"{names}. Первый{where}. Напиши «дострой все призраки», чтобы я помог." if n else ""
+                )
+            return f"{n} ghosts on this surface, {queued} tracked. " + (
+                f"{names}. First{where}. Type blueprint help all to help." if n else ""
+            )
+        if not question.rstrip().endswith("?") and folded in (
+            "blueprint help all",
+            "дострой все призраки",
+            "построй все призраки",
+            "помоги со всеми призраками",
+        ):
+            return report(proposal("propose_blueprint", {"op": "help_all"}, game, ctx))
+    if not obj(ctx.get("teammate")).get("infrastructure"):
+        return
+    if folded in (
+        "defense",
+        "оборона",
+        "у меня проблема с плеваками, что делать",
+        "что делать с плеваками",
+        "у меня проблема с плеваками что делать",
+    ):
+        scan = facts("defense_scan", {}, game, ctx)
+        side = scan.get("side")
+        if not side:
+            return "Не получил данные об обороне." if ru else "Defense scan unavailable."
+        empty = scan.get("empty", 0)
+        if ru:
+            direction = dict(zip(SIDES, ("севера", "востока", "юга", "запада")))[side]
+            return (
+                f"В радиусе 128 клеток вижу плевак — {scan.get('spitters', 0)}, гнёзд — {scan.get('nests', 0)}. "
+                f"В радиусе 48 клеток турелей без патронов — {empty}, повреждённых построек — {scan.get('damaged', 0)}. "
+                + ("Сначала пополни боезапас. " if empty else "")
+                + f"Предлагаю начать с {direction}. Поставь турели за стеной с перекрывающимися секторами огня. Подведи патроны и держи ремонтные комплекты рядом. Для разметки напиши «defense mark {side}»."
+            )
+        return (
+            f"Visible within 128 tiles — {scan.get('spitters', 0)} spitters, {scan.get('nests', 0)} nests. "
+            f"Within 48 tiles — {empty} empty turrets, {scan.get('damaged', 0)} damaged buildings. "
+            f"Cover the {side} side with overlapping turret fire behind a wall. Supply magazines and repairs. Type defense mark {side} to mark it."
+        )
+    if question.rstrip().endswith("?"):
+        return
+    coord = r"(-?\d+(?:\.\d+)?)"
+    if folded in (
+        "укрепи базу",
+        "укрепи мою базу",
+        "разметь оборону",
+        "сделай чертёж обороны",
+        "сделай чертеж обороны",
+    ):
+        op = (
+            "build"
+            if folded.startswith("укрепи")
+            else "mark"
+            if folded.startswith("разметь")
+            else "blueprint"
+        )
+        return report(proposal("propose_defense", {"op": op}, game, ctx))
+    defense = re.fullmatch(
+        r"(fortify|defense mark|defense blueprint|defense build)(?: (north|south|west|east))?(?: "
+        + coord
+        + " "
+        + coord
+        + ")?",
+        folded,
+    )
+    if defense:
+        fields = {"op": "build" if defense[1] == "fortify" else defense[1].split()[1]}
+        if defense[2]:
+            fields["side"] = defense[2]
+        if defense[3]:
+            fields.update(x=float(defense[3]), y=float(defense[4]))
+        return report(proposal("propose_defense", fields, game, ctx))
+    parts = folded.split()
+    if not parts or parts[0] not in ("rail", "freight", "schedule"):
+        return
+    action = parts[0]
+    params = {}
+    if action == "freight":
+        if len(parts) < 2 or parts[1] not in ORES:
+            return
+        params["item"] = parts.pop(1)
+    keys = {
+        "rail": ("x", "y", "end_x", "end_y"),
+        "schedule": ("x", "y", "load_x", "load_y", "unload_x", "unload_y"),
+        "freight": ("x", "y", "base_x", "base_y"),
+    }[action]
+    if len(parts) - 1 > len(keys) or not all(re.fullmatch(coord, v) for v in parts[1:]):
+        return
+    params.update({k: float(v) for k, v in zip(keys, parts[1:])})
+    return report(proposal("propose_" + action, params, game, ctx))
+
+
 def local_command(question, game, ctx):
     folded = " ".join(question.lower().strip(" .!?").split())
+    try:
+        direct = field_command(question, folded, game, ctx)
+    except ValueError:
+        return "Check coordinates and the chosen operation."
+    if direct:
+        return direct
     if not question.rstrip().endswith("?"):
         redesign = redesign_command(folded, game, ctx)
         if redesign:
@@ -976,7 +1383,7 @@ def local_command(question, game, ctx):
     if fields == ["help"] and "teammate" not in ctx:
         return "Try spawn, follow, stop, power, audit, size 900, ratio electronic-circuit 2 or block iron-plate 6 40 20."
     if fields == ["help"]:
-        return "Try recover, tasks, blueprint build, blueprint mark X Y, blueprint help, blueprint off, redesign, redesign expand, redesign row X Y, redesign X Y, optimize, optimize distant, optimize 777.5 130.5, optimize electronic-circuit, bots optimize, follow, stop, power, audit, craft iron-gear-wheel 5, fetch iron-plate 20, belt copper-plate 5, collect iron-gear-wheel 4, supply iron-plate 10, refuel coal 10, line iron-gear-wheel 1 (connected), row iron-gear-wheel 1 (manual), ratio electronic-circuit 2, solar 900 60 40 or block iron-plate 6 40 20. Prefix a build with bots for a blueprint. Give missing hands over real parts."
+        return "Try craft repair-pack 100, come, bring speed-module-2 12, beacon speed-module-2 12, hand iron-plate 5, bring transport-belt 20, workshop, ghosts, blueprint help all, defense, defense mark north, defense blueprint, fortify, freight iron-ore, rail 101 201 201 201, schedule X Y LOAD_X LOAD_Y UNLOAD_X UNLOAD_Y, recover, tasks, blueprint build, blueprint mark X Y, blueprint help, blueprint off, redesign, redesign expand, redesign row X Y, redesign X Y, optimize, optimize distant, optimize 777.5 130.5, optimize electronic-circuit, bots optimize, follow, stop, power, audit, craft iron-gear-wheel 5, fetch iron-plate 20, belt copper-plate 5, collect iron-gear-wheel 4, supply iron-plate 10, refuel coal 10, line iron-gear-wheel 1 (connected), row iron-gear-wheel 1 (manual), ratio electronic-circuit 2, solar 900 60 40 or block iron-plate 6 40 20. Prefix a build with bots for a blueprint. Give missing hands over real parts."
     mode = "hand"
     if fields[0] == "bots" and len(fields) > 1:
         fields = fields[1:]
@@ -1179,6 +1586,8 @@ class Agent:
                     "propose_work",
                     "propose_blueprint",
                     "propose_recovery",
+                    *CIVIL,
+                    "propose_beacon",
                     "propose_tasks",
                 ):
                     if alert or proposed:

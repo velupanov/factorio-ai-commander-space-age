@@ -10,7 +10,7 @@ key for your connection to the Mac. They do not contain a model API key.
    Keep the Mac awake with Commander running. The destination is in pair\mac.txt
    (TCP 28443 by default). Tailscale is optional for a separate VPN pairing.
 3. Press Win+R, enter %APPDATA%\Factorio\mods and copy just the inner
-   factorio_ai_bridge_0.8.0.zip there. Leave that zip compressed. For portable
+   factorio_ai_bridge_0.9.0.zip there. Leave that zip compressed. For portable
    Factorio use its own mods folder. Disable other copies of AI Bridge.
 4. In Steam, open Factorio > Properties > General > Launch Options. Add
    --enable-lua-udp 27200
@@ -173,6 +173,35 @@ Connected lines
 A bots order places ghosts only when one network with construction robots
 covers the entire site. Robots still need the parts to finish.
 
+Crafting and delivery
+   craft repair-pack 100     Make 100 new packs, in smaller batches if needed
+   hand repair-pack 100      Walk over with packs already in his backpack
+   bring speed-module-2 12   Gather or make 12 modules and bring them to you
+   beacon speed-module-2 12  Put 12 modules total in free slots after review
+   workshop                  Prepare three assemblers and compatible speed modules
+   come / иди ко мне         Walk to you while handcrafting continues
+   Up to 32 consecutive craft requests can share parts. Order 1 to 500 items
+   at a time. Missing stock leaves the balance queued. A locked repair pack
+   order waits for research. For long batches or supported machine recipes the
+   engineer can use a temporary workshop near existing power. He packs his
+   unchanged equipment afterwards. Free slots when a handoff pauses.
+
+Defense and rail
+   defense                   Check nearby threats and suggest a side
+   defense blueprint north   Make a reusable blueprint on an empty cursor
+   defense mark north        Lay out 16 walls and two turrets as ghosts
+   fortify west              Build one section with 10 magazines per turret
+   rail 101 201 201 201      Lay two-way track, two stops and paired signals
+   freight iron-ore          Choose a charted deposit and check first delivery
+   freight coal 433 195 300 104    Set deposit X Y and base X Y
+   schedule X Y LOAD_X LOAD_Y UNLOAD_X UNLOAD_Y
+   Use a stopped manual train without passengers, group or interrupts.
+   Review the two stops before replacing the schedule and starting the train.
+   Use clear surveyed ground for new tracks. There are no junctions or bridges.
+   Stand near grid power or specify a base. Freight supports iron-ore,
+   copper-ore, coal and stone. Drain the unloading chests and refuel the two
+   locomotives when needed. Each starts with 50 coal.
+
 Tasks and stock
    Type tasks or задачи to see the saved work list. Keep sending jobs.
    One engineer walks while assemblers, robots and output checks can run
@@ -187,9 +216,11 @@ Blueprints
    blueprint mark 140 30       Place just the ghosts on clear charted land
    blueprint build             Place nearby and build together
    blueprint build 140 30 slot 4   Use the fourth backpack slot
+   ghosts                      Count ghosts on this surface, even older ones
+   blueprint help all          Help with all eligible building ghosts
    blueprint help              Help with existing ghosts within 48 tiles
    blueprint off / blueprint on    Toggle future automatic assistance
-   After linking, simply pasting a blueprint starts shared work. The queue
+   After linking, pasted and individually placed ghosts queue up. The queue
    survives a save and reload. Your own placements and those made by robots
    count too. Cancelled ghosts stay cancelled. Commands stamp up to 500
    buildings, without tiles. You or the bots handle modules and special
