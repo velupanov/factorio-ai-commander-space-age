@@ -42,9 +42,10 @@ fn companion_math_works_offline_and_enforces_bounds() {
             json!({"kind":"steam","count":2,"layout":true}),
         ),
         ("plan_block", json!({"kind":"iron-plate","count":6})),
+        ("size_power", json!({"kw":80000,"layout":true})),
         ("plan_block", json!({"kind":"rocket-silo","count":2})),
         ("size_power", json!({"kw":0})),
-        ("size_power", json!({"kw":80000,"layout":true})),
+        ("size_power", json!({"kw":80001,"layout":true})),
         (
             "compare_production",
             json!({"product":"iron-plate","rate":1,"max_tier":4}),
@@ -98,7 +99,8 @@ fn companion_math_works_offline_and_enforces_bounds() {
     assert_eq!(replies[5]["performance"]["max_mw"], 3.6);
     assert_eq!(replies[6]["materials"]["stone-furnace"], 6);
     assert!(replies[6].get("entities").is_none());
-    for invalid in &replies[7..] {
+    assert!(replies[7]["entities"].as_array().unwrap().len() > 500);
+    for invalid in &replies[8..] {
         assert!(invalid.get("error").is_some());
     }
 }

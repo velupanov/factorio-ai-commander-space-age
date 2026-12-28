@@ -1,4 +1,5 @@
 -- The network session, voice requests and unapproved proposals are never saved.
+local Circuit = require("modules.circuit_work")
 local RobotWork = require("modules.robot_work")
 local Civil = require("modules.civil_works")
 local Preview = require("modules.plan_preview")
@@ -91,6 +92,7 @@ local function refresh(p)
 end
 local function reset(index)
   Blueprints.reset_drafts()
+  Circuit.reset()
   Preview.clear()
   question, incoming, suggestion, compared = nil, nil, nil, nil
   owner, queue, pending, session, last, port = index, {}, nil, nil, nil, nil
@@ -147,6 +149,7 @@ local function action(p, id, text)
     UI.clear(p)
     Dialog.clear(p)
     Blueprints.reset_drafts()
+    Circuit.reset()
   elseif id == "stop" then
     pending, suggestion = nil, nil
     Preview.clear()
@@ -362,14 +365,20 @@ local errors = {
   beacon_slots = "Not enough empty compatible beacon slots. Check the target and module type.",
   rail_route = "No clear, charted route. Try a different grid connection or track endpoints at least 60 tiles apart.",
   ore = "No suitable explored solid resource patch. Specify the deposit coordinates.",
-  cursor_busy = "Empty your cursor for a reusable defense blueprint.",
+  cursor_busy = "Empty your cursor for a reusable blueprint.",
+  circuit_logic = "Invalid signal, operation or managed combinator. Inspect the settings first.",
+  circuit_scan = "Scan the current endpoints before changing a live circuit.",
+  circuit_wire = "Check wire color, ports, existing links and endpoint IDs.",
+  circuit_reach = "Wire too long or still attached to an omitted device. Add a relay or disconnect first.",
+  direct_part = "Direct construction needs a researched building with a normal placement item.",
+  custom_only = "Direct construction needs a new custom design.",
   train_changed = "Select a stationary manual train without passengers, interrupts or a group and two uniquely named connected stops.",
   corpse = "No eligible character corpse with items on this surface.",
   blueprint = "Hold a configured blueprint, select a book page or specify its backpack slot.",
   draft_edit = "Invalid blueprint edit. Inspect the selection and choose compatible parts.",
   draft_changed = "The draft expired or the selected blueprint changed. Preview it again.",
   draft_site = "No safe site for this layout. Check grid snapping or try a different site.",
-  blueprint_size = "Choose a blueprint with 1 to 500 buildings and no tiles, up to 256 tiles wide or high.",
+  blueprint_size = "Choose an entity blueprint without tiles.",
   no_ghosts = "No new supported ghosts here. Check the existing projects and normal quality.",
   redesign = "No safe redesign found. Select a connected normal-quality assembler or stone furnace without modules, wires or a locked recipe. Check research and room for expansion.",
   healthy = "No safe repair found. Specify an existing problem machine or a production line to expand.",
@@ -537,8 +546,13 @@ local function dispatch(h, p, r, id, source)
       speak = speak,
     }
   end
-  if cmd == "text_part" then
-    assert(a.kind == "reply" or a.kind == "compact")
+  if cmd == "text_part" or cmd == "layout_part" then
+    local layout = cmd == "layout_part"
+    if layout then
+      assert(a.kind == "blueprint_preview" or a.kind == "propose")
+    else
+      assert(a.kind == "reply" or a.kind == "compact")
+    end
     if a.index == 1 then
       incoming = { kind = a.kind, through = a.through, parts = {}, size = 0 }
     end
@@ -551,8 +565,25 @@ local function dispatch(h, p, r, id, source)
       return { received = a.index }
     end
     cmd = incoming.kind
-    a.message = table.concat(incoming.parts)
+    local message = table.concat(incoming.parts)
     incoming = nil
+    if layout then
+      a = helpers.json_to_table(message)
+      assert(type(a) == "table")
+      if cmd == "propose" then
+        local allowed = {
+          blueprint = true,
+          circuit = true,
+          solar = true,
+          steam = true,
+          ["iron-plate"] = true,
+          ["copper-plate"] = true,
+        }
+        assert(allowed[a.action])
+      end
+    else
+      a.message = message
+    end
   end
   if cmd == "history" then
     return Dialog.page(p, a)
@@ -572,6 +603,16 @@ local function dispatch(h, p, r, id, source)
   end
   if cmd == "blueprint_inspect" or cmd == "blueprint_preview" then
     return Blueprints.read(p, a, cmd == "blueprint_preview")
+  end
+  if cmd == "blueprint_parts" then
+    return Blueprints.parts(p, a)
+  end
+  if cmd == "circuit_scan" then
+    return Circuit.scan(p, a)
+  end
+  if cmd == "circuit_preview" and a.action == "circuit" then
+    local _, report = Work.prepare(h, p, a)
+    return report
   end
   if cmd == "robot_survey" then
     return RobotWork.scan(p, a)

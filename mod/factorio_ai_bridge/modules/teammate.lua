@@ -8,6 +8,7 @@ local Change = require("modules.redesign_work")
 local Blueprints = require("modules.blueprints")
 local Recovery = require("modules.recovery")
 local Civil = require("modules.civil_works")
+local Circuit = require("modules.circuit_work")
 local Robots = require("modules.robot_work")
 local Portable = require("modules.portable")
 local Beacons = require("modules.beacons")
@@ -225,7 +226,7 @@ end
 
 local function manufacturing_plan(h, p, c, o, res)
   local assembler = p.force.recipes["assembling-machine-1"]
-  if not assembler or not assembler.enabled or #o.build.entities >= 500 or storage.config.auto_craft == false then
+  if not assembler or not assembler.enabled or storage.config.auto_craft == false then
     return
   end
   local site, station = Lines.workshop(p, o)
@@ -270,6 +271,9 @@ end
 local function prepare_here(h, player, a, site, refit)
   local act, c = a.action, live()
   local p = site and worksite(player, site.position) or player
+  if act == "circuit" then
+    return Circuit.prepare(player, { action = act, surface = player.surface.name }, a)
+  end
   if act == "stop" then
     return { action = act, surface = p.surface.name, description = "Stop work and stay here." }, {}
   end
@@ -478,9 +482,7 @@ local function prepare_here(h, player, a, site, refit)
   else
     local allowed = (act == "iron-plate" or act == "copper-plate") and blocks.smelting
       or (act == "steam" or act == "solar") and blocks[act]
-    assert(
-      allowed and o.surface == "nauvis" and type(a.entities) == "table" and #a.entities >= 1 and #a.entities <= 500
-    )
+    assert(allowed and o.surface == "nauvis" and type(a.entities) == "table" and #a.entities >= 1)
     local list = {}
     for _, e in ipairs(a.entities) do
       local valid = false
@@ -711,6 +713,9 @@ end
 
 -- Pin the actual entity. A replacement at the same coordinates is a new job.
 local function current(p, o)
+  if o.circuit then
+    return Circuit.current(p, o)
+  end
   if o.robot then
     return Robots.current(p, o)
   end
@@ -1157,7 +1162,7 @@ local function advance(h, p, s, a, c, say)
     if o.stage == "assisting" and game.tick < o.retry then
       return
     end
-    if o.stage == "waiting" and game.tick < o.retry and o.target and o.target.ghost.valid then
+    if o.stage == "waiting" and game.tick < o.retry and o.target and (o.target.direct or o.target.ghost.valid) then
       return
     end
     local ok, result = Blueprints.choose(p, c, o)
@@ -1293,6 +1298,13 @@ local function advance(h, p, s, a, c, say)
   end
   if o.gift and (o.stage == "carrying" or o.stage == "handoff") then
     local report = gift(p, c, o, say)
+    if report then
+      return finish(a, s, report, say)
+    end
+    return
+  end
+  if o.circuit then
+    local report = Circuit.step(p, c, o)
     if report then
       return finish(a, s, report, say)
     end
@@ -1525,7 +1537,15 @@ local function advance(h, p, s, a, c, say)
       A.enqueue("main", { kind = "goto", mate = true, journey = true, position = o.target.pos, radius = 3 })
     else
       if result == "blocked" then
-        say("The ghost is obstructed. I'll retry after the site clears.")
+        say("The site is obstructed. I'll retry after the site clears.")
+      elseif result == "occupied" or result == "rejected" then
+        say(
+          ("Skipped %s at (%g, %g). Site occupied or settings rejected."):format(
+            o.target.name,
+            o.target.pos.x,
+            o.target.pos.y
+          )
+        )
       end
       o.stage = "assembling"
     end
@@ -1652,7 +1672,12 @@ local function run(h, p, say)
     else
       local text, started = M.begin(h, p, o, entry.confirmed)
       if started and o.project then
-        say(("Helping with %d blueprint placements at (%g, %g)."):format(o.project.total, o.center.x, o.center.y))
+        say(
+          (
+            o.project.direct and "Building %d parts directly at (%g, %g)."
+            or "Helping with %d blueprint placements at (%g, %g)."
+          ):format(o.project.total, o.center.x, o.center.y)
+        )
       elseif not o.project or not started then
         say(text)
       end

@@ -14,7 +14,7 @@ end
 
 function P.show(p, o)
   P.clear()
-  if not o.robot and not o.beacons and not o.works and not o.line and not o.refit then
+  if not o.circuit and not o.robot and not o.beacons and not o.works and not o.line and not o.refit then
     return
   end
   local list = {}
@@ -46,6 +46,21 @@ function P.show(p, o)
       use_rich_text = false,
       text = text,
     })
+  end
+  if o.circuit then
+    for _, e in ipairs(o.circuit) do
+      box(e.position.x, e.position.y, 0.6, power)
+      label(e.position, "#" .. e.unit_number, power)
+    end
+    for _, w in ipairs(o.circuit.wires) do
+      add(rendering.draw_line, {
+        from = w.x.position,
+        to = w.y.position,
+        width = w.remove and 5 or 3,
+        color = w.i % 2 == 1 and { 1, 0.1, 0.1 } or machine,
+      })
+    end
+    return
   end
   if o.robot then
     local w = o.robot

@@ -7,8 +7,10 @@ local S = require("modules.materials")
 local Scanner = require("modules.scanner")
 local World = require("modules.world_map")
 local Draft = require("modules.blueprint_draft")
-local P = { reset_drafts = Draft.reset }
-local MAX = 500
+local Direct = require("modules.direct_build")
+local P = { reset_drafts = Draft.reset, parts = Draft.parts }
+-- Bound the amount of work scanned per engineer step, never the number of ghosts.
+local PROJECT_BATCH = 256
 local function state(p)
   local st = storage.companion_blueprints
   if st and st.owner == p.index then
@@ -73,19 +75,15 @@ local function describe(stack)
   end
   local total = stack.get_blueprint_entity_count()
   local need = {}
-  if total <= MAX then
-    for _, e in ipairs(stack.get_blueprint_entities() or {}) do
-      local item, n = util.item_to_place(e.name)
-      if item then
-        need[item] = (need[item] or 0) + n
-      end
-    end
+  for _, item in pairs(stack.cost_to_build or {}) do
+    need[item.name] = (need[item.name] or 0) + item.count
   end
   return { total = total, need = need }
 end
 function P.snapshot(p)
   local st = state(p)
-  local out = { editable = true, auto = not st or st.auto, queued = st and #st.queue or 0, slots = {} }
+  local out =
+    { editable = true, circuits = true, auto = not st or st.auto, queued = st and #st.queue or 0, slots = {} }
   local live = World.tools.ghost_search(p, {})
   out.ghosts = {
     total = live.total,
@@ -101,6 +99,7 @@ function P.snapshot(p)
   local project = st and st.queue[1]
   if project then
     out.total, out.built, out.skipped = project.total, project.built, project.skipped
+    out.direct = project.direct
     out.x, out.y = project.center.x, project.center.y
     out.need = project.bill
   end
@@ -191,7 +190,7 @@ function P.placed(p, e)
     st.stamp = stamp
   end
   local q = stamp.project
-  if not q or q.total >= MAX then
+  if not q or q.total >= PROJECT_BATCH then
     q = project(p, stamp.center)
     stamp.project = q
   end
@@ -264,7 +263,7 @@ local function place(p, a, pos)
     return nil, "blueprint"
   end
   local total = stack.get_blueprint_entity_count()
-  if total < 1 or total > MAX or next(stack.get_blueprint_tiles() or {}) then
+  if total < 1 or next(stack.get_blueprint_tiles() or {}) then
     return nil, "blueprint_size"
   end
   local rx, ry = 0, 0
@@ -276,9 +275,6 @@ local function place(p, a, pos)
     local pad = math.max(proto.tile_width, proto.tile_height) / 2 + 1
     rx = math.max(rx, math.abs(v.position.x) + pad)
     ry = math.max(ry, math.abs(v.position.y) + pad)
-  end
-  if rx > 128 or ry > 128 then
-    return nil, "blueprint_size"
   end
   local protected = zones(p)
   for _, delta in
@@ -297,7 +293,7 @@ local function place(p, a, pos)
     })
   do
     local at = { x = pos.x + delta[1] * math.ceil(rx + 4), y = pos.y + delta[2] * math.ceil(ry + 4) }
-    if clear(p, at, rx, ry, protected) then
+    if util.dist(p.position, at) <= 512 and clear(p, at, rx, ry, protected) then
       local ghosts = stack.build_blueprint({
         surface = p.surface,
         force = p.force,
@@ -319,6 +315,16 @@ function P.submit(p, a)
     st.auto, st.stamp = a.op == "on", nil
     return { started = true, auto = st.auto },
       st.auto and "I'll help with your next blueprint." or "Automatic help off for future blueprints."
+  end
+  if a.op == "save" then
+    return Draft.save(p, a, selected)
+  end
+  if a.op == "direct" then
+    local bp, at = Draft.project(p, a, selected, clear, zones)
+    if not bp then
+      return { error = at }
+    end
+    return Direct.submit(p, bp, at, st, project, PROJECT_BATCH, zones(p))
   end
   local pos = anchor(p, a)
   if not pos then
@@ -351,7 +357,7 @@ function P.submit(p, a)
     if g.unit_number and st.seen[g.unit_number] then
       already = already + 1
     else
-      if not q or q.total >= MAX then
+      if not q or q.total >= PROJECT_BATCH then
         q = project(p, a.op == "help_all" and g.position or at)
       end
       local before = q.total
@@ -410,8 +416,13 @@ function P.next_order(p)
   }
 end
 local function done(st, q, row, built)
-  st.seen[row.id] = nil
+  if not row.direct then
+    st.seen[row.id] = nil
+  end
   row.finished = true
+  if row.node then
+    row.node.finished = true
+  end
   q.bill[row.item] = q.bill[row.item] - row.count
   if q.bill[row.item] == 0 then
     q.bill[row.item] = nil
@@ -441,12 +452,12 @@ function P.choose(p, c, o)
   local protected, ready, types = zones(p), {}, {}
   for _, row in ipairs(q.rows) do
     if not row.finished then
-      if not valid(p, row) then
+      if not row.direct and not valid(p, row) then
         local e = p.surface.find_entity(row.name, row.pos)
         done(st, q, row, e and e.force == p.force)
-      elseif F.protected(row.ghost, protected) then
+      elseif F.protected(row.ghost or { position = row.pos }, protected) then
         done(st, q, row, false)
-      elseif (row.retry or 0) <= game.tick and row.ghost.is_registered_for_construction() then
+      elseif (row.retry or 0) <= game.tick and (row.direct or row.ghost.is_registered_for_construction()) then
         local t = types[row.item]
         if not t then
           t = { count = 0, distance = math.huge }
@@ -467,6 +478,15 @@ function P.choose(p, c, o)
         table.remove(st.queue, i)
         break
       end
+    end
+    if q.direct then
+      return nil,
+        ("Construction complete. %d built, %d skipped, %d wires connected, %d wire failures."):format(
+          q.built,
+          q.skipped,
+          q.connected,
+          q.failures
+        )
     end
     return nil,
       ("Shared blueprint complete. %d built together, %d skipped or cancelled."):format(q.built, q.skipped)
@@ -506,7 +526,10 @@ end
 
 function P.build(p, c, o)
   local row = o.target
-  if not valid(p, row) or F.protected(row.ghost, zones(p)) or not row.ghost.is_registered_for_construction() then
+  if
+    not row.direct
+    and (not valid(p, row) or F.protected(row.ghost, zones(p)) or not row.ghost.is_registered_for_construction())
+  then
     return "skip"
   end
   if util.dist(c.position, row.pos) > 4 then
@@ -516,6 +539,13 @@ function P.build(p, c, o)
   local spec = { name = row.item, quality = "normal", count = row.count }
   if S.amount(inv, row.item) < row.count then
     return "skip"
+  end
+  if row.direct then
+    local result = Direct.place(p, row, o.project, inv, spec, zones(p))
+    if result == "built" or result == "occupied" or result == "rejected" then
+      done(state(p), o.project, row, result == "built")
+    end
+    return result
   end
   if inv.remove(spec) ~= row.count then
     error("Blueprint inventory changed")

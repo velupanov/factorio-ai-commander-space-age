@@ -10,7 +10,7 @@ key for your connection to the Mac. They do not contain a model API key.
    Keep the Mac awake with Commander running. The destination is in pair\mac.txt
    (TCP 28443 by default). Tailscale is optional for a separate VPN pairing.
 3. Press Win+R, enter %APPDATA%\Factorio\mods and copy just the inner
-   factorio_ai_bridge_0.10.0.zip there. Leave that zip compressed. For portable
+   factorio_ai_bridge_0.11.0.zip there. Leave that zip compressed. For portable
    Factorio use its own mods folder. Disable other copies of AI Bridge.
 4. In Steam, open Factorio > Properties > General > Launch Options. Add
    --enable-lua-udp 27200
@@ -234,6 +234,30 @@ Robot logistics
    Large maps follow occupied sites. Use radius 300 or less for sectors. Check
    the highlighted changes before approving any edits to existing gear.
 
+Building from scratch
+   Ask in chat, for example "Build one laser turret and one flamethrower
+   turret side by side near me. No ghosts." The engineer looks up actual
+   building sizes and uses real parts. Specify power, pipes, oil and ammo as
+   needed. Placement alone does not ensure the defenses have supplies.
+   place laser-turret              Build a single turret on clear ground
+   place flamethrower-turret 120 30.5    Build at this center facing north
+   These place commands also work offline. Optional directions are 0 north,
+   4 east, 8 south and 12 west. Use a whole number for an even tile dimension
+   and a half tile for an odd dimension. Existing equipment stays in place.
+
+   Ask for a custom design or a repeated pattern without holding a blueprint.
+   For example "Design a constant X=8, multiply X by 3 into Y, light a lamp
+   when Y exceeds 10. Connect with red wires. Show me the draft."
+   blueprint direct draft 2        Walk over and build custom draft 2
+   blueprint save draft 2          Copy draft 2 to an empty cursor
+   Omit the number for the latest draft. Direct construction places no ghosts.
+   Keep the game running for the engineer to collect parts and do the work.
+
+   Ask to inspect the signals near a location, rewire a circuit or adjust a
+   combinator. Confirm changes on existing buildings in the local window
+   with Approve. Inspect live signals again after the update. A new layout
+   and a successful placement are not measurements of throughput.
+
 Blueprints
    Hold a configured blueprint or select a page in a book. Try these commands.
    blueprint inspect           Check the current design and its materials
@@ -256,8 +280,8 @@ Blueprints
    blueprint off / blueprint on    Toggle future automatic assistance
    After linking, pasted and individually placed ghosts queue up. The queue
    survives a save and reload. Your own placements and those made by robots
-   count too. Cancelled ghosts stay cancelled. Commands stamp up to 500
-   buildings, without tiles. You or the bots handle modules and special
+   count too. Cancelled ghosts stay cancelled. Large designs are split
+   into batches. Tiles are excluded. You or the bots handle modules and special
    qualities. Robots can claim ghosts even when you only request a layout.
 
 Travel and recovery

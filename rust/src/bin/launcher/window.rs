@@ -340,7 +340,7 @@ impl Window {
         self.control(
             0,
             "STATIC",
-            "Server requires AI Bridge 0.10.0. Use a new ID when switching saves. The build mode can change while running.",
+            "Server requires AI Bridge 0.11.0. Use a new ID when switching saves. The build mode can change while running.",
             0,
             0,
             [162, 520, 510, 42],

@@ -13,6 +13,7 @@ local labels = {
   row = "Build a row",
   optimize = "Optimize production",
   redesign = "Redesign production",
+  circuit = "Rewire circuit",
   solar = "Build solar field",
   steam = "Build steam power",
   ["iron-plate"] = "Smelt iron",
@@ -224,15 +225,23 @@ function P.describe(o, c, a, pending)
   if o.parent then
     r.path = "Resume afterwards    " .. title(o.parent)
   end
+  if o.circuit then
+    r.phase = ("Inspect devices %d/%d before wiring"):format(o.circuit.index, #o.circuit)
+    r.ratio = (o.circuit.index - 1) / #o.circuit
+  end
   if o.project then
     local q = o.project
-    r.title = ("Shared blueprint   /   %d of %d built"):format(q.built, q.total)
+    r.title = (q.direct and "Direct build   /   %d of %d built" or "Shared blueprint   /   %d of %d built"):format(
+      q.built,
+      q.total
+    )
     r.phase = stage == "waiting" and "Waiting for supplies"
       or stage == "assisting" and "Waiting for access or robots"
-      or stage == "positioning" and "Walking to ghost"
+      or stage == "positioning" and (q.direct and "Walking to site" or "Walking to ghost")
       or stage == "assembling" and "Building together"
       or stage
-    r.path = o.target and (o.target.name .. at(o.target.pos)) or "Checking remaining ghosts"
+    r.path = o.target and (o.target.name .. at(o.target.pos))
+      or (q.direct and "Checking remaining parts" or "Checking remaining ghosts")
     r.ratio = q.built / math.max(1, q.total)
   end
   if o.recovery then

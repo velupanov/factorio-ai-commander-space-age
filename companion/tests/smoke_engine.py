@@ -32,10 +32,14 @@ with tempfile.TemporaryDirectory(dir=root / "dist") as temp:
         )
     # Headless benchmark mode does not update player charts. Only the generated
     # fixture chunks below are visible for this native blueprint test.
+    circuit_only = "--circuits-only" in sys.argv
     bp = mod / "modules/blueprints.lua"
     bp.write_text(
         bp.read_text().replace(
-            "p.force.is_chunk_charted(p.surface, { i, j })", "(i >= 3 and i <= 7 and j >= 3 and j <= 4)"
+            "p.force.is_chunk_charted(p.surface, { i, j })",
+            "p.surface.is_chunk_generated({i,j})"
+            if circuit_only
+            else "(i >= 3 and i <= 7 and j >= 3 and j <= 4)",
         )
     )
     robot_only = "--robots-only" in sys.argv
@@ -43,7 +47,16 @@ with tempfile.TemporaryDirectory(dir=root / "dist") as temp:
     freight_only = "--freight-only" in sys.argv
     # The rail, terrain, power, train and blueprint mechanics are all native.
     # A headless benchmark has no live player chart or radar coverage.
-    for module in ("freight", "civil_works", "fortification", "portable", "robot_sites", "robot_survey"):
+    for module in (
+        "freight",
+        "civil_works",
+        "fortification",
+        "portable",
+        "robot_sites",
+        "robot_survey",
+        "circuit_work",
+        "direct_build",
+    ):
         target = mod / f"modules/{module}.lua"
         source_text = target.read_text()
         for test in ("is_chunk_charted", "is_chunk_visible"):
@@ -70,6 +83,8 @@ with tempfile.TemporaryDirectory(dir=root / "dist") as temp:
         first = 'if phase=="craft" then workshop_start(s,c) return end'
     if robot_only:
         first = 'if phase=="craft" then robot_start(s,c) return end'
+    if circuit_only:
+        first = 'if phase=="craft" then freight_start(s,c) storage.test_phase="signals_start" return end'
     redesign = (here / "redesign.lua").read_text()
     if redesign_only:
         redesign = redesign.replace('"begin_stock"', '"done"')
@@ -80,6 +95,7 @@ with tempfile.TemporaryDirectory(dir=root / "dist") as temp:
     harness = (
         (here / "engine.lua")
         .read_text()
+        .replace("-- INSERT_CIRCUITS", (here / "circuits.lua").read_text() if circuit_only else "")
         .replace("-- INSERT_ROBOTS", (here / "robots.lua").read_text() if robot_only else "")
         .replace("-- INSERT_WORKSHOP", (here / "workshop.lua").read_text())
         .replace("-- INSERT_FREIGHT", (here / "freight.lua").read_text())
@@ -190,7 +206,9 @@ with tempfile.TemporaryDirectory(dir=root / "dist") as temp:
             "--benchmark",
             "/fixture/test.zip",
             "--benchmark-ticks",
-            "56000"
+            "12000"
+            if circuit_only
+            else "56000"
             if robot_only
             else "34000"
             if workshop_only
@@ -287,6 +305,14 @@ with tempfile.TemporaryDirectory(dir=root / "dist") as temp:
             "EARLY_ROBOT_DELIVERY_OK",
             "RESUMED_DELIVERY_OK",
         ]
+    if circuit_only:
+        checks = [
+            "LARGE_BLUEPRINT_OK",
+            "CUSTOM_DESIGN_OK",
+            "DIRECT_WIRING_OK",
+            "LIVE_CIRCUIT_OK",
+            "DIRECT_TURRETS_OK",
+        ]
     checks.extend(("SAVED_QUEUE_OK", "GHOST_RELOAD_OK"))
     if run.returncode or not all(check in run.stdout for check in checks):
         raise SystemExit(
@@ -297,7 +323,16 @@ with tempfile.TemporaryDirectory(dir=root / "dist") as temp:
             )[-2500:]
         )
     print(" ".join(checks))
-    if robot_only or workshop_only or freight_only or rail_only or field_only or redesign_only or stock_only:
+    if (
+        circuit_only
+        or robot_only
+        or workshop_only
+        or freight_only
+        or rail_only
+        or field_only
+        or redesign_only
+        or stock_only
+    ):
         sys.exit(0)
     print(
         "DIALOG_RELOAD_OK MAP_STATS_OK TEAMMATE_LINE_OK CONNECTED_LINE_OK AUTONOMOUS_WORK_OK ROBOT_PRODUCTION_OK LIVE_PROGRESS_OK FURNACE_REPAIR_OK"

@@ -116,11 +116,6 @@ pub(super) fn power(_: &Runtime, args: &Parsed) -> Result<Json> {
         "assumptions":"Vanilla Nauvis. Solar includes a link substation. Steam requires water, fuel and connections. Counts exclude existing supply."
     });
     if args.get("layout").as_bool() == Some(true) {
-        if solar.panels + solar.accumulators + a + b + 1 > 500 {
-            return Err(Error::Command(
-                "Split the field into smaller blocks (500 entities per proposal)".into(),
-            ));
-        }
         let layout = build_solar(&solar, &data)?;
         result["entities"] = json!(layout
             .entities

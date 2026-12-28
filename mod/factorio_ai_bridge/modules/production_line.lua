@@ -282,12 +282,7 @@ function L.prepare(p, o, a, check)
             return { error = reason }
           end
           local t = R.start(g, x + 3, y + 1)
-          if
-            layout(t, root, a.count, x, y, mask, pass == 2)
-            and R.belts(t, pass == 2)
-            and R.power(t)
-            and #t.entities <= 500
-          then
+          if layout(t, root, a.count, x, y, mask, pass == 2) and R.belts(t, pass == 2) and R.power(t) then
             local res = check(t.entities)
             if not res.error then
               o.line = t.plan
@@ -392,13 +387,7 @@ function L.upgrade(p, o, goal, check)
     if not t then
       return { error = "grid" }
     end
-    if
-      retrofit(t, goal, turn)
-      and R.belts(t, turn >= 4)
-      and R.power(t)
-      and #t.entities > 0
-      and #t.entities <= 500
-    then
+    if retrofit(t, goal, turn) and R.belts(t, turn >= 4) and R.power(t) and #t.entities > 0 then
       local res = check(t.entities)
       if not res.error then
         o.line = t.plan

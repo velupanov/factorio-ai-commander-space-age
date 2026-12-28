@@ -1,5 +1,6 @@
 -- Only a filtered, numbered inventory of a blueprint leaves the game. Keep
--- settings, tags, connections and the encoded blueprint local to the session.
+-- unrecognized settings, tags and encoded data stay local to the session.
+local C = require("modules.circuit_logic")
 local util = require("modules.util")
 local S = require("modules.materials")
 local D = {}
@@ -24,13 +25,11 @@ local function export(bp)
   if not bp or not bp.is_blueprint_setup() then
     return
   end
-  if bp.get_blueprint_entity_count() > 500 or next(bp.get_blueprint_tiles() or {}) then
+  if next(bp.get_blueprint_tiles() or {}) then
     return
   end
   local code = bp.object_name == "LuaRecord" and bp.export_record() or bp.export_stack()
-  if code and #code < 2000000 then
-    return code
-  end
+  return code
 end
 local function load(code)
   if not code or code:sub(1, 1) ~= "0" then
@@ -53,6 +52,19 @@ local function temporary(code, fn)
   if ok then
     return result
   end
+end
+local function compatible(force, name, machine)
+  local r = force.recipes[name]
+  if not r or not r.enabled then
+    return false
+  end
+  local cats = prototypes.entity[machine].crafting_categories or {}
+  for k, v in pairs(util.recipe_categories(prototypes.recipe[name])) do
+    if cats[type(k) == "string" and k or v] then
+      return true
+    end
+  end
+  return false
 end
 local function supported(p, e, name)
   if e.name == name then
@@ -133,11 +145,31 @@ local function endpoints(bp)
   end
   return by_id, arms, belts
 end
-local function describe(p, data, offset)
+local function describe(p, data, a)
+  local offset, skip = a.offset or 0, a.wire_offset or 0
   local report = { total = #data.blueprint.entities, need = {}, rows = {}, locked = {}, by_name = {} }
   local links, arms, belts = endpoints(data.blueprint)
   report.open_arms, report.open_belts = arms, belts
-  for i, e in ipairs(data.blueprint.entities) do
+  local endpoints_by_id = {}
+  report.wires, report.circuit_count, report.wire_count, report.matched = {}, 0, 0, 0
+  local wire_matches = 0
+  for _, w in ipairs(data.blueprint.wires or {}) do
+    local edge = C.edge(w[1], w[2], w[3], w[4])
+    if edge then
+      report.wire_count = report.wire_count + 1
+      endpoints_by_id[w[1]], endpoints_by_id[w[3]] = true, true
+      if not a.id or w[1] == a.id or w[3] == a.id then
+        wire_matches = wire_matches + 1
+        if wire_matches > skip and #report.wires < 96 then
+          report.wires[#report.wires + 1] = edge
+        end
+      end
+    end
+  end
+  if wire_matches > skip + 96 then
+    report.next_wire_offset = skip + 96
+  end
+  for _, e in ipairs(data.blueprint.entities) do
     local item, n = util.item_to_place(e.name)
     if item then
       report.need[item] = (report.need[item] or 0) + n
@@ -146,7 +178,17 @@ local function describe(p, data, offset)
       end
     end
     report.by_name[e.name] = (report.by_name[e.name] or 0) + 1
-    if i > offset and #report.rows < 64 then
+    local wired = endpoints_by_id[e.entity_number] or e.control_behavior or C.component(e.name)
+    if wired then
+      report.circuit_count = report.circuit_count + 1
+    end
+    local match = (not a.id or e.entity_number == a.id)
+      and (not a.name or e.name == a.name)
+      and (not a.circuit_only or wired)
+    if match then
+      report.matched = report.matched + 1
+    end
+    if match and report.matched > offset and #report.rows < 64 then
       local choices = {}
       for _, name in ipairs(family[e.name] or {}) do
         if name ~= e.name and supported(p, e, name) then
@@ -165,10 +207,12 @@ local function describe(p, data, offset)
         direction = e.direction or 0,
         recipe = e.recipe,
         choices = choices,
+        logic = C.describe(e.name, e.control_behavior),
+        reach = prototypes.entity[e.name].get_max_circuit_wire_distance(e.quality or "normal"),
       }
     end
   end
-  if offset + 64 < report.total then
+  if offset + 64 < report.matched then
     report.next_offset = offset + 64
   end
   return report
@@ -179,7 +223,121 @@ end
 local function turn(n)
   return n == 0 or n == 4 or n == 8 or n == 12
 end
+-- Resolve actual prototypes (including expansions and installed mods).
+local function editable(name)
+  local proto = prototypes.entity[name]
+  return proto and util.item_to_place(name) and not proto.has_flag("not-blueprintable")
+end
+function D.parts(p, a)
+  local out = { rows = {}, total = 0 }
+  local names = {}
+  for name in pairs(prototypes.entity) do
+    if (not a.query or name:find(a.query, 1, true)) and editable(name) then
+      names[#names + 1] = name
+    end
+  end
+  table.sort(names)
+  out.total = #names
+  local start = a.offset or 0
+  for i = start + 1, math.min(start + 64, #names) do
+    local name = names[i]
+    local proto = prototypes.entity[name]
+    local item, count = util.item_to_place(name)
+    local recipe = p.force.recipes[item]
+    out.rows[#out.rows + 1] = {
+      name = name,
+      item = item,
+      count = count,
+      width = proto.tile_width,
+      height = proto.tile_height,
+      locked = recipe and not recipe.enabled or false,
+      direct = proto.is_building and S.simple(item) or false,
+      reach = proto.get_max_circuit_wire_distance("normal"),
+    }
+  end
+  if start + 64 < #names then
+    out.next_offset = start + 64
+  end
+  return out
+end
+local function size(name, dir)
+  local proto = prototypes.entity[name]
+  if dir % 8 == 4 then
+    return proto.tile_height, proto.tile_width
+  end
+  return proto.tile_width, proto.tile_height
+end
+local function rewire(bp, ids, refs, changes, modified)
+  if type(changes) ~= "table" then
+    return nil, "circuit_wire"
+  end
+  local edges, removed, added = {}, {}, {}
+  for _, w in ipairs(bp.wires or {}) do
+    edges[C.key(w[1], w[2], w[3], w[4])] = w
+  end
+  for _, v in ipairs(changes) do
+    local a, b = ids[refs[v.from] or v.from], ids[refs[v.to] or v.to]
+    if not a or not b then
+      return nil, "circuit_wire"
+    end
+    local i, j = C.port(a.name, v.color, v.source, true), C.port(b.name, v.color, v.target, false)
+    if not i or not j or (a == b and i == j) then
+      return nil, "circuit_wire"
+    end
+    local key = C.key(a.entity_number, i, b.entity_number, j)
+    if v.remove then
+      if not edges[key] or removed[key] then
+        return nil, "circuit_wire"
+      end
+      removed[key] = true
+    else
+      if edges[key] then
+        return nil, "circuit_wire"
+      end
+      local w = { a.entity_number, i, b.entity_number, j }
+      edges[key] = w
+      added[#added + 1] = w
+    end
+    modified[a.entity_number], modified[b.entity_number] = true, true
+  end
+  local keep = {}
+  local function accept(w)
+    local x, i, y, j = w[1], w[2], w[3], w[4]
+    if removed[C.key(x, i, y, j)] then
+      return true
+    end
+    if modified[x] or modified[y] then
+      local a, b = ids[x], ids[y]
+      if not a or not b or a.omitted or b.omitted then
+        return false
+      end
+      local function range(e, k)
+        local proto = prototypes.entity[e.name]
+        if k > 4 then
+          return proto.get_max_wire_distance(e.quality or "normal")
+        end
+        return proto.get_max_circuit_wire_distance(e.quality or "normal")
+      end
+      local r = math.min(range(a, i) or 0, range(b, j) or 0)
+      if r <= 0 or util.dist(a.position, b.position) > r then
+        return false
+      end
+    end
+    keep[#keep + 1] = w
+    return true
+  end
+  for _, list in ipairs({ bp.wires or {}, added }) do
+    for _, w in ipairs(list) do
+      if not accept(w) then
+        return nil, "circuit_reach"
+      end
+    end
+  end
+  bp.wires = #keep > 0 and keep or nil
+  return { wires_added = #added, wires_removed = table_size(removed) }
+end
 local function revise(p, data, a)
+  local refs = {}
   local bp = data.blueprint
   local modified, ids, max = {}, {}, 0
   local profile = a.profile or "fit"
@@ -216,7 +374,7 @@ local function revise(p, data, a)
       end
     end
   end
-  if type(a.edits or {}) ~= "table" or #(a.edits or {}) > 64 then
+  if type(a.edits or {}) ~= "table" then
     return
   end
   for _, change in ipairs(a.edits or {}) do
@@ -226,8 +384,7 @@ local function revise(p, data, a)
         change.omit ~= true
         or table_size(change) ~= 2
         or not e
-        or not family[e.name]
-        or (bp.wires and next(bp.wires))
+        or not editable(e.name)
         or bp.schedules
         or e.connections
         or e.neighbours
@@ -247,12 +404,11 @@ local function revise(p, data, a)
         return
       end
       modified[change.id] = true
-      ids[change.id] = nil
+      e.omitted = true
     elseif change.add then
       if
         change.id
-        or not family[change.add]
-        or #bp.entities >= 500
+        or not editable(change.add)
         or type(change.x) ~= "number"
         or type(change.y) ~= "number"
         or not turn(change.direction or 0)
@@ -261,13 +417,16 @@ local function revise(p, data, a)
       end
       local name = change.add
       local proto = prototypes.entity[name]
-      if not proto or not p.force.recipes[name] or not p.force.recipes[name].enabled then
+      if not proto then
         return
       end
-      if proto.type == "underground-belt" or proto.type == "splitter" then
-        return
-      end
-      if (change.x - proto.tile_width / 2) % 1 ~= 0 or (change.y - proto.tile_height / 2) % 1 ~= 0 then
+      local w, h = size(name, change.direction or 0)
+      if
+        (change.x - w / 2) % 1 ~= 0
+        or (change.y - h / 2) % 1 ~= 0
+        or math.abs(change.x) >= 1000000
+        or math.abs(change.y) >= 1000000
+      then
         return
       end
       max = max + 1
@@ -278,10 +437,44 @@ local function revise(p, data, a)
         direction = change.direction or 0,
       }
       bp.entities[#bp.entities + 1] = e
+      ids[max] = e
+      if change.key then
+        if type(change.key) ~= "string" or refs[change.key] then
+          return
+        end
+        refs[change.key] = max
+      end
+      if proto.type == "underground-belt" then
+        e.type = change.belt_end or "input"
+        if e.type ~= "input" and e.type ~= "output" then
+          return
+        end
+      elseif change.belt_end then
+        return
+      end
       modified[max] = true
     end
-    if not e then
+    if not e or e.omitted and not change.omit then
       return
+    end
+    if change.logic then
+      local previous = C.describe(e.name, e.control_behavior)
+      if previous and (previous.managed or previous.truncated) then
+        return nil, "circuit_logic"
+      end
+      local cb = C.compile(e.name, change.logic)
+      if not cb then
+        return nil, "circuit_logic"
+      end
+      if C.kind(e.name) == "gate" then
+        e.control_behavior = e.control_behavior or {}
+        for k, v in pairs(cb) do
+          e.control_behavior[k] = v
+        end
+      else
+        e.control_behavior = cb
+      end
+      modified[e.entity_number] = true
     end
     if change.replace and not replace(e, change.replace) then
       return
@@ -289,7 +482,7 @@ local function revise(p, data, a)
     if change.recipe then
       if
         prototypes.entity[e.name].type ~= "assembling-machine"
-        or not S.recipe(p.force, change.recipe, e.name)
+        or not compatible(p.force, change.recipe, e.name)
         or (e.items and next(e.items))
       then
         return
@@ -298,28 +491,33 @@ local function revise(p, data, a)
       modified[e.entity_number] = true
     end
     if change.dx or change.dy or change.direction then
-      if
-        not family[e.name]
-        or (bp.wires and next(bp.wires))
-        or (e.wires and next(e.wires))
-        or e.connections
-        or e.neighbours
-      then
+      if not editable(e.name) or (e.wires and next(e.wires)) or e.connections or e.neighbours then
         return
       end
       if not shift(change.dx or 0) or not shift(change.dy or 0) then
         return
       end
       if change.direction then
-        if not turn(change.direction) or prototypes.entity[e.name].type == "splitter" then
+        if not turn(change.direction) or (not change.add and prototypes.entity[e.name].type == "splitter") then
           return
         end
+        local w, h = size(e.name, e.direction or 0)
+        local nw, nh = size(e.name, change.direction)
+        e.position.x = e.position.x + (nw - w) / 2
+        e.position.y = e.position.y + (nh - h) / 2
         e.direction = change.direction
       end
       e.position.x = e.position.x + (change.dx or 0)
       e.position.y = e.position.y + (change.dy or 0)
       modified[e.entity_number] = true
     end
+  end
+  if #bp.entities == 0 then
+    return
+  end
+  local delta, why = rewire(bp, ids, refs, a.wires or {}, modified)
+  if not delta then
+    return nil, why
   end
   -- Detect overlaps before the game can silently drop an invalid edit.
   local used = {}
@@ -329,9 +527,6 @@ local function revise(p, data, a)
     local w, h = proto.tile_width, proto.tile_height
     if (e.direction or 0) % 8 == 4 then
       w, h = h, w
-    end
-    if math.abs(x) + w / 2 > 127 or math.abs(y) + h / 2 > 127 then
-      return
     end
     for i = math.floor(x - w / 2 + 0.01), math.ceil(x + w / 2 - 0.01) - 1 do
       for j = math.floor(y - h / 2 + 0.01), math.ceil(y + h / 2 - 0.01) - 1 do
@@ -343,7 +538,7 @@ local function revise(p, data, a)
       end
     end
   end
-  return table_size(modified)
+  return table_size(modified), delta
 end
 local function find(p, bp, a, clear, z)
   local rx, ry = 0, 0
@@ -356,7 +551,7 @@ local function find(p, bp, a, clear, z)
     rx = math.max(rx, math.abs(e.position.x) + w / 2)
     ry = math.max(ry, math.abs(e.position.y) + h / 2)
   end
-  if math.max(rx, ry) > 128 or (a.rotation and not turn(a.rotation)) then
+  if a.rotation and not turn(a.rotation) then
     return
   end
   local center = a.x and { x = a.x, y = a.y } or p.position
@@ -364,6 +559,7 @@ local function find(p, bp, a, clear, z)
     return
   end
   local tried = 0
+  local avoid_characters = not a.x or a.relocate
   for _, r in ipairs(a.x and not a.relocate and { 0 } or { 0, 4, 8, 12, 16, 24, 32, 48, 64 }) do
     for _, v in
       ipairs(r == 0 and { { 0, 0 } } or {
@@ -390,6 +586,11 @@ local function find(p, bp, a, clear, z)
         if
           util.dist(at, p.position) <= 512
           and clear(p, at, x + 0.25, y + 0.25, z)
+          and (not avoid_characters or p.surface.count_entities_filtered({
+            area = { { at.x - x, at.y - y }, { at.x + x, at.y + y } },
+            type = "character",
+            limit = 1,
+          }) == 0)
           and p.surface.count_tiles_filtered({
               area = { { at.x - x, at.y - y }, { at.x + x, at.y + y } },
               collision_mask = "water_tile",
@@ -403,6 +604,20 @@ local function find(p, bp, a, clear, z)
     end
   end
 end
+-- Factorio can renumber entities while importing, compare the actual
+-- endpoints including the connector ID at each position.
+local function edge_set(bp)
+  local ids, edges = {}, {}
+  for _, e in ipairs(bp.entities) do
+    ids[e.entity_number] = e.name .. "@" .. e.position.x .. "," .. e.position.y
+  end
+  for _, w in ipairs(bp.wires or {}) do
+    local x, y = ids[w[1]] .. "/" .. w[2], ids[w[3]] .. "/" .. w[4]
+    edges[#edges + 1] = x < y and x .. "|" .. y or y .. "|" .. x
+  end
+  table.sort(edges)
+  return table.concat(edges, ";")
+end
 function D.reset()
   drafts = {}
 end
@@ -414,7 +629,7 @@ local function get(p, a, selected)
     and d.owner == p.index
     and d.surface == p.surface.index
     and d.expires >= game.tick
-    and export(selected(p, d.slot)) == d.source
+    and (d.blank or export(selected(p, d.slot)) == d.source)
   then
     return d
   end
@@ -425,18 +640,35 @@ function D.read(p, a, preview, selected, clear, zones)
     return { error = "draft_changed" }
   end
   local slot = d and d.slot or a.slot
-  local original = d and d.source or export(selected(p, slot))
+  if a.blank and (a.slot or a.draft or not preview) then
+    return { error = "draft_edit" }
+  end
+  local blank = a.blank or d and d.blank
+  local original = not blank and (d and d.source or export(selected(p, slot)))
   local data = load(d and d.code or original)
+  if a.blank then
+    local major, minor = script.active_mods.base:match("^(%d+)%.(%d+)")
+    data = { blueprint = { entities = {}, item = "blueprint", version = (major * 65536 + minor) * 4294967296 } }
+  end
   if not data then
     return { error = "blueprint" }
   end
   if not preview then
-    return describe(p, data, a.offset or 0)
+    local info = describe(p, data, a)
+    info.custom = blank or false
+    info.site_required = d and d.at.site_required
+    return info
   end
-  local previous = describe(p, data, 500).need
-  local changed = revise(p, data, a)
+  local previous = {}
+  for _, e in ipairs(data.blueprint.entities) do
+    local item, n = util.item_to_place(e.name)
+    if item then
+      previous[item] = (previous[item] or 0) + n
+    end
+  end
+  local changed, delta = revise(p, data, a)
   if not changed then
-    return { error = "draft_edit" }
+    return { error = delta or "draft_edit" }
   end
   local code = changed == 0 and (d and d.code or original)
     or "0" .. helpers.encode_string(helpers.table_to_json(data))
@@ -450,7 +682,15 @@ function D.read(p, a, preview, selected, clear, zones)
     if bp.get_blueprint_entity_count() ~= #data.blueprint.entities or bp.blueprint_absolute_snapping then
       return
     end
-    return find(p, bp, a, clear, zones(p))
+    local roundtrip = load(export(bp))
+    if not roundtrip or edge_set(roundtrip.blueprint) ~= edge_set(data.blueprint) then
+      return
+    end
+    local result = find(p, bp, a, clear, zones(p))
+    if not result and blank and not a.x then
+      return { site_required = true, rotation = a.rotation or 0 }
+    end
+    return result
   end)
   if not at then
     return { error = "draft_site" }
@@ -462,11 +702,17 @@ function D.read(p, a, preview, selected, clear, zones)
     surface = p.surface.index,
     slot = slot,
     source = original,
+    blank = blank,
     code = code,
     at = at,
     expires = game.tick + 36000,
   }
-  local result = describe(p, data, 0)
+  local result = describe(p, data, {})
+  result.custom = blank or false
+  result.site_required = at.site_required
+  for k, v in pairs(delta) do
+    result[k] = v
+  end
   result.added, result.saved = {}, {}
   for k, n in pairs(previous) do
     local delta = n - (result.need[k] or 0)
@@ -484,10 +730,72 @@ function D.read(p, a, preview, selected, clear, zones)
     seq, changed, at.x, at.y, at.rotation, at.tried
   return result
 end
+function D.save(p, a, selected)
+  local d = get(p, a, selected)
+  if not d then
+    return { error = "draft_changed" }
+  end
+  local cursor = p.cursor_stack
+  if not cursor or cursor.valid_for_read or p.cursor_ghost or p.cursor_record then
+    return { error = "cursor_busy" }
+  end
+  local ok = temporary(d.code, function(bp)
+    return cursor.set_stack(bp)
+  end)
+  if not ok then
+    return { error = "draft_edit" }
+  end
+  return { started = true, copied = true }, "Reusable blueprint copied to your cursor."
+end
+function D.project(p, a, selected, clear, zones)
+  if not a.draft then
+    -- Physical plan: no item stack, import, native blueprint or ghost at any step.
+    local bp = { entities = {} }
+    local n, why = revise(p, { blueprint = bp }, a)
+    if not n then
+      return nil, why or "draft_edit"
+    end
+    local center = a.x and { x = a.x, y = a.y } or p.position
+    if
+      type(center.x) ~= "number"
+      or type(center.y) ~= "number"
+      or util.dist(center, p.position) > 512
+      or not turn(a.rotation or 0)
+    then
+      return nil, "range"
+    end
+    if a.x and not a.relocate then
+      return bp, { x = math.floor(a.x), y = math.floor(a.y), rotation = a.rotation or 0 }
+    end
+    local at = find(p, {
+      get_blueprint_entities = function()
+        return bp.entities
+      end,
+    }, a, clear, zones(p))
+    if not at then
+      return nil, "draft_site"
+    end
+    return bp, at
+  end
+  local d = get(p, a, selected)
+  if not d then
+    return nil, "draft_changed"
+  end
+  if not d.blank then
+    return nil, "custom_only"
+  end
+  if d.at.site_required then
+    return nil, "draft_site"
+  end
+  return load(d.code).blueprint, d.at
+end
 function D.apply(p, a, selected, clear, zones)
   local d = get(p, a, selected)
   if not d then
     return nil, "draft_changed"
+  end
+  if d.at.site_required then
+    return nil, "draft_site"
   end
   local result = temporary(d.code, function(bp)
     local q = find(p, bp, d.at, clear, zones(p))

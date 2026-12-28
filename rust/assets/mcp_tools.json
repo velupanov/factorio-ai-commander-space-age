@@ -3004,7 +3004,7 @@
   },
   {
    "name": "size_power",
-   "description": "Compare additional steam and day/night solar capacity on vanilla Nauvis, in kW. Reserve is a percentage. Optional relative solar layout for placement validation (max 500 entities).",
+   "description": "Compare additional steam and day/night solar capacity on vanilla Nauvis, in kW. Reserve is a percentage. Optional relative solar layout for placement validation.",
    "inputSchema": {
     "type": "object",
     "additionalProperties": false,

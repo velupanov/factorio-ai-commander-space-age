@@ -35,6 +35,31 @@ class Tunnel:
             allow_nan=False,
             ensure_ascii=False,
         ).encode()
+        if len(req) > 48000 and cmd in ("blueprint_preview", "propose"):
+            # Reassemble one typed layout locally. Fragments cannot start a job.
+            if cmd == "propose" and args.get("action") not in (
+                "blueprint",
+                "solar",
+                "steam",
+                "iron-plate",
+                "copper-plate",
+                "circuit",
+            ):
+                raise ValueError("Request too large")
+            data = json.dumps(args, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+            if len(data.encode()) > 10_000_000:
+                raise ValueError("Layout too large")
+            for index, start in enumerate(range(0, len(data), 7800), 1):
+                result = self.call(
+                    "layout_part",
+                    {
+                        "kind": cmd,
+                        "index": index,
+                        "final": start + 7800 >= len(data),
+                        "message": data[start : start + 7800],
+                    },
+                )
+            return result
         if len(req) > 48000 and cmd in ("reply", "compact"):
             key = "message" if cmd == "reply" else "summary"
             data = args[key]

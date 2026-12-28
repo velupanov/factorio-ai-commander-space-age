@@ -100,6 +100,25 @@ A new robot factory reads fleet totals from its own roboport and limits the two 
 
 New construction starts immediately. Review changes to existing equipment, turret feeds, robot limits, loading, power restoration and network mergers in game. The engineer rechecks the affected objects before editing them. Shared requester sections are preserved. For a read-only estimate ask for a plan and materials first.
 
+### Direct construction and custom designs
+
+Ask in chat for a single building, a new layout, or a repeated cell. Try “Place one laser turret and one flamethrower turret side by side near me. Use real parts without ghosts.” This works with an empty cursor. The engineer can look up the installed game's placeable buildings, their footprints, research, wire reach and placement items. It checks clear, charted ground and protected areas, visits each site, consumes actual items and connects new devices. If a new obstruction appears, the engineer skips the occupied spot. Ask for the power, fuel, pipe and belt connections you want and check operating conditions afterward.
+
+| In-game command | Result |
+| --- | --- |
+| `place laser-turret` | Find a clear site and build directly, even with the model offline. |
+| `place flamethrower-turret 120 30.5 0` | Set the center and direction explicitly. Use 0 north, 4 east, 8 south or 12 west. |
+| `blueprint direct draft 2` | Build a new custom design in person without stamping ghosts. |
+| `blueprint save draft 2` | Copy a reusable design to an empty cursor. |
+
+Omit the draft number to use the latest one. A custom design can start with an empty cursor. A draft can be saved even if the automatic search finds no site. Choose a free site in a new preview before using that draft for construction. Direct construction is for new layouts with ordinary placement items. Imported blueprints can contain modules, train schedules, tags and other settings. Use native placement for those.
+
+### Signal circuits
+
+Try “Design a constant X=8, multiply X by three into Y and turn on a lamp when Y exceeds ten. Connect the devices with red wires and save a reusable blueprint to my cursor.” For a live edit, try “Inspect the arithmetic combinator near 120 30 and change its multiplier to five. Keep its wires.” Review the device numbers and changes, then use the local approval button. The engineer visits the devices and checks their identities, connections and settings again. If those change before work, request a fresh plan.
+
+The planner can route red and green wires, including distinct inputs, outputs and feedback loops. It can configure constants, arithmetic, multi-condition deciders, selectors and compatible circuit-controlled devices. Managed constant sections stay protected. Live inspections page through 24 devices and 16 measured signals per port, within 64 tiles of the specified point. Review up to 32 live setting changes and 64 wire changes together. Changes to live wiring require local approval. A blueprint revision alone leaves the factory untouched.
+
 ### Revising blueprints
 
 Select a blueprint, then ask the engineer to compare alternatives before placement. For example, ask “Keep the same inputs and outputs. Replace yellow belts with red, check the inserters and show how the bill changes.” Then ask to mark or build a specific variant. A design discussion leaves the world unchanged.
@@ -112,9 +131,9 @@ Select a blueprint, then ask the engineer to compare alternatives before placeme
 | `blueprint mark draft 2` | Place ghosts from draft 2. |
 | `blueprint build draft` | Place the latest draft and start building together. |
 
-The model can inspect 64 entities per page and make up to 64 edits per pass. It can revise an earlier draft, shift individual parts by up to 32 tiles per axis, rotate them, change supported solid assembler recipes and add or omit simple components. Wire-connected layouts have stricter movement and omission checks. Revisions support ordinary belts, inserters, chests, poles, assembling machines and furnaces. No automatic rewiring or absolute grid snapping. Endpoint checks show neighboring parts on standard belts and short inserters. Test production after placement to verify flow.
+Inspection pages contain up to 64 entities and 96 wires. The planner can revise a draft, shift individual parts by up to 32 tiles per axis, rotate them, change compatible recipes and add or omit components. Moving a wired device checks wire reach. Disconnect its wires before omitting it. Absolute grid snapping is unsupported for edits. Standard belts and short inserters include endpoint hints. Verify flow after building.
 
-The game keeps the six most recent drafts for up to ten game minutes. Relinking, clearing chat or reloading discards them. Keep the same original selected until you place the revised design. The game checks the source, surface and site again at placement. It never writes the changes back to the source blueprint.
+The game keeps the six most recent drafts for up to ten game minutes. Relinking, clearing chat or reloading discards them. When editing an existing blueprint, keep the same original selected until placement. The game checks the source, surface and site again at placement. It never writes the changes back to the source blueprint.
 
 ### Shared blueprints
 
@@ -130,7 +149,7 @@ Automatic help starts after the first link and is saved. The engineer tracks new
 | `blueprint help` | Help with existing eligible ghosts within 48 tiles. Add X and Y to choose a different center. |
 | `blueprint off` or `blueprint on` | Disable or enable automatic help with future placements. |
 
-A stamp uses a configured cursor blueprint, active book page or listed backpack slot. Choose clear charted ground within 512 tiles, up to 500 buildings in an area up to 256 tiles wide and high. Stamp commands exclude tile blueprints and never force replacement. Automatic help with your own pastes covers normal-quality building ghosts in batches. Tiles, module delivery, special-quality buildings and remaining item requests are left to you or the robots. Inspection can share prototype names, local numbers, recipes, relative positions, directions, endpoint hints, slot numbers and material counts with the model. Blueprint strings, labels and tags stay in the game.
+A stamp uses a configured cursor blueprint, active book page or listed backpack slot. Choose a clear charted anchor within 512 tiles. Large plans queue in batches of 256. A single expanded request can carry up to 10 MB through the relay. Stamp commands exclude tile blueprints and never force replacement. Automatic help with your own pastes covers normal-quality building ghosts in batches. Tiles, module delivery, special-quality buildings and remaining item requests are left to you or the robots. Inspection can share prototype names, local numbers, recipes, relative positions, directions, endpoint hints, slot numbers material counts, wire connections, recognized circuit settings and measured signal values with the model. Blueprint strings, labels and tags stay in the game.
 
 ### Map and statistics
 
@@ -198,7 +217,9 @@ Repairs preserve the existing machine and recipe. The engineer checks for new pr
 | `propose_solar`, `propose_block`, `propose_engineer` | Submit a physical build, robot blueprint or companion command. |
 | `factory_lookup` | Inspect chests, production, outputs, belts or corpses by item, surface and page. |
 | `robot_status`, `preview_network`, `propose_network` | Inspect networks, estimate materials and power or start a reviewed or routine logistics job. |
-| `blueprint_inspect`, `blueprint_preview` | Inspect a blueprint or draft and compare revisions before placing ghosts. |
+| `blueprint_parts`, `blueprint_inspect`, `blueprint_preview` | Look up buildings, design new layouts and compare revisions. |
+| `propose_build` | Queue physical construction directly from a list of parts. |
+| `circuit_scan`, `preview_circuit`, `propose_circuit` | Read signals, check settings and request local review of live circuit changes. |
 | `propose_blueprint`, `propose_recovery` | Place or help build a blueprint or retrieve real stacks from a character corpse. |
 | `propose_tasks` | Submit a sequence of independent jobs with a result for each. |
 
@@ -213,7 +234,7 @@ Stand near the supply and ask for a product. For example, try `line electronic-c
 - The planner looks for normal-quality items on transport belts, in operating or stocked machine outputs and in ordinary, provider or storage chests within 48 tiles. It uses a powered pole within 64 tiles. It can add up to two layers of simple intermediate machines. Supply the ore, coal, plates or other materials needed upstream. A finite chest can run out.
 - Each ingredient gets a filtered pickup and a separate belt. The planner routes around obstructions and extends the grid with small poles. Approved connector belts, pickup arms and connecting poles can run alongside existing structures. The main layout keeps the configured clearance. The engineer does not remove or rotate the original belt. If no path fits, try a clear area or a closer feed.
 - Choose one to six rows. For one or two ingredients, multiple rows use splitters. Three or four ingredients use long-handed inserters. A slow supply limits throughput. Use unlocked solid recipes for assembling machine 1, or coal-fired stone furnaces for iron plate, copper plate, steel or stone brick. The planner does not build mines, electricity generation, pipes or underground crossings as part of a line.
-- Leave out coordinates for automatic siting. An explicit line anchor must be within 60 tiles on each axis. The search stays within 63 tiles on each axis and 500 placements. The engineer checks the planned network, orientation, filters, machine production and each output chest for up to five game minutes. A successful test confirms a first batch. Keep the input feeds stocked for sustained production.
+- Leave out coordinates for automatic siting. An explicit line anchor must be within 60 tiles on each axis. The search stays within 63 tiles on each axis. The engineer checks the planned network, orientation, filters, machine production and each output chest for up to five game minutes. A successful test confirms a first batch. Keep the input feeds stocked for sustained production.
 
 ### Commands that work without a model
 
@@ -236,7 +257,7 @@ Stand near the supply and ask for a product. For example, try `line electronic-c
 | `/fai-ask block iron-plate 6 40 20` | Propose six stone furnaces at X 40, Y 20. Also supports copper-plate. Supply ore and coal. |
 | `/fai-ask block steam 2 50 30` | Propose two boilers and four engines. Choose a north-facing shoreline for the pump and supply coal. |
 
-The builder checks placement during planning and again before work. When a review appears, approve it within two minutes of simulation with the button, `approve` or `/fai-approve`. Except for automatic robot selection in optimization, the default is character construction. Prefix a building command with `bots` to request ghosts. A single construction network with robots must cover the whole layout. You still need materials. Standalone blocks, solar fields and manual rows require external connections. Eligible chests across this surface can supply regular jobs. Disable automatic supply or crafting in the game settings to restrict this. The solar tool requires panel, accumulator and substation research. All layouts are limited to 500 entities within 512 tiles. Connected lines use the shorter distances above. Choose clear land away from player structures.
+The builder checks placement during planning and again before work. When a review appears, approve it within two minutes of simulation with the button, `approve` or `/fai-approve`. Except for automatic robot selection in optimization, the default is character construction. Prefix a building command with `bots` to request ghosts. A single construction network with robots must cover the whole layout. You still need materials. Standalone blocks, solar fields and manual rows require external connections. Eligible chests across this surface can supply regular jobs. Disable automatic supply or crafting in the game settings to restrict this. The solar tool requires panel, accumulator and substation research. For generated blocks and solar fields, keep each placement within 512 tiles of the player. Connected lines use the shorter distances above. Choose clear land away from player structures.
 
 ## Set up the Mac from source
 
@@ -286,6 +307,8 @@ dist/venv/bin/ruff check companion/mac companion/tests
 dist/venv/bin/mypy --check-untyped-defs companion/mac
 dist/venv/bin/python -m unittest discover -s companion/mac -v
 # Optional Docker tests with a local headless Factorio distribution
+dist/venv/bin/python companion/tests/smoke_engine.py --base-only --circuits-only
+dist/venv/bin/python companion/tests/smoke_engine.py --circuits-only
 dist/venv/bin/python companion/tests/smoke_engine.py --base-only --robots-only
 dist/venv/bin/python companion/tests/smoke_engine.py --robots-only
 dist/venv/bin/python companion/tests/smoke_engine.py --base-only --rail-only
