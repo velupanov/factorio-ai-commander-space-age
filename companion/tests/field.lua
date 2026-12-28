@@ -22,6 +22,11 @@ local function field_start(s, c)
     end
     s.set_tiles(tiles)
   end
+  -- The wall detour is a navigation test. Exclude randomly generated
+  -- nests just outside the corridor from the character's threat radius.
+  for _, e in pairs(s.find_entities_filtered({ area = { { 75, 64 }, { 850, 192 } }, force = "enemy" })) do
+    e.destroy()
+  end
   clear(180, 111, 710, 146)
   clear(700, 70, 835, 190)
   local function make(n, x, y, recipe)
@@ -131,7 +136,7 @@ local function test_field(s, c, phase)
     storage.test_phase = "field_return"
     log("DISTANT_REPAIR_OK")
   elseif phase == "field_return" and (c.position.x - 128) ^ 2 + (c.position.y - 128) ^ 2 < 7 ^ 2 then
-    storage.test_phase = "done"
+    storage.test_phase = "begin_redesign"
     log("WALKED_HOME_OK")
   end
 end

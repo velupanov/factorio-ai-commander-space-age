@@ -3,6 +3,8 @@ local A = require("modules.agent_controller")
 local B = require("modules.builder")
 local S = require("modules.materials")
 local Lines = require("modules.production_line")
+local Redesign = require("modules.redesign_plan")
+local Change = require("modules.redesign_work")
 local Progress = require("modules.work_progress")
 local Opportunities = require("modules.opportunities")
 local util = require("modules.util")
@@ -223,7 +225,7 @@ local function worksite(p, center)
   return { surface = p.surface, force = p.force, position = center }
 end
 
-local function prepare_here(h, player, a, site)
+local function prepare_here(h, player, a, site, refit)
   local act, c = a.action, live()
   local p = site and worksite(player, site.position) or player
   if act == "stop" then
@@ -286,7 +288,28 @@ local function prepare_here(h, player, a, site)
     o.description = c and "Follow you between jobs." or "Join you empty-handed and follow you between jobs."
     return o, res
   end
-  if act == "optimize" then
+  if refit then
+    o.refit, o.need, o.description = refit, refit.need, refit.description
+    o.item, o.count, o.handcraft = refit.old[1].item, #refit.old, false
+    o.source = storage.config.auto_supply ~= false and "factory" or nil
+    o.protect = {}
+    for _, s in ipairs(refit.old) do
+      o.protect[s.entity.unit_number] = true
+      for _, port in ipairs(s.ports) do
+        o.protect[port.endpoint.unit_number] = true
+      end
+    end
+    res.strategy, res.product = refit.strategy, refit.product
+    res.sections = refit.sections and #refit.sections
+    res.before_rate, res.after_rate = refit.before, refit.after
+    res.reuse, res.spare, res.moves = refit.reused, refit.spare, {}
+    for i, s in ipairs(refit.old) do
+      res.moves[i] = { x = s.x, y = s.y, item = s.item, old = s.name, new = refit.replace[i] }
+    end
+    if refit.extra[1] then
+      res.extra_x, res.extra_y = refit.extra[1].x, refit.extra[1].y
+    end
+  elseif act == "optimize" then
     res = optimize(h, p, o, a)
   elseif
     act == "craft"
@@ -477,7 +500,7 @@ local function prepare_here(h, player, a, site)
       ) .. o.description
     end
   end
-  res.need = o.build and o.need or { [o.item] = o.count }
+  res.need = (o.build or refit) and o.need or { [o.item] = o.count }
   res.missing = o.missing
   return o, res
 end
@@ -512,6 +535,13 @@ function M.sites(p, a)
 end
 
 function M.prepare(h, p, a)
+  if a.action == "redesign" then
+    local plan, err = Redesign.choose(p, a)
+    if not plan then
+      return error_result(err)
+    end
+    return prepare_here(h, p, a, plan.anchor, plan)
+  end
   if a.action ~= "optimize" then
     return prepare_here(h, p, a)
   end
@@ -567,6 +597,9 @@ end
 
 -- Pin the actual entity. A replacement at the same coordinates is a new job.
 local function current(p, o)
+  if o.refit then
+    return Redesign.valid(p, o.refit)
+  end
   if not o.site then
     return true
   end
@@ -725,6 +758,9 @@ function M.begin(h, p, o)
   s.order = o
   o.stage = o.departure and "packing" or "preparing"
   o.started_at = game.tick
+  if o.refit then
+    Change.begin(o)
+  end
   return "Starting " .. o.action .. "."
 end
 
@@ -756,6 +792,7 @@ local function pickup(o, item, n, c, packing)
     reserve = o.reserve,
     station = o.station,
     exclude = o.exclude,
+    protect = o.protect,
     center = packing and o.departure or o.center,
     skip_site = packing and o.center or nil,
     radius = o.radius,
@@ -829,6 +866,27 @@ local function advance(h, p, s, a, c, say)
   end
   if o.site then
     p = worksite(p, o.center)
+  end
+  if o.refit then
+    Change.sample(o)
+  end
+  if
+    o.refit
+    and (o.sections or o.rebuilt or o.stage == "positioning" or o.stage == "changeover" or o.stage == "monitoring")
+  then
+    if a.mate_error then
+      local reason = a.mate_error
+      a.mate_error = nil
+      return finish(a, s, "Redesign stopped. " .. reason .. ".", say)
+    end
+    if not idle(a) then
+      return
+    end
+    local done = Change.advance(p, c, o, say)
+    if done then
+      return finish(a, s, done, say)
+    end
+    return
   end
   if o.stage == "testing" then
     local report = Lines.verify(p, o, say)
@@ -998,6 +1056,13 @@ local function advance(h, p, s, a, c, say)
       return
     end
   end
+  if o.refit then
+    local done = Change.advance(p, c, o, say)
+    if done then
+      return finish(a, s, done, say)
+    end
+    return
+  end
   if o.site and not current(p, o) then
     return finish(a, s, "The repair is no longer needed or the site changed. No new work started.", say)
   end
@@ -1157,6 +1222,7 @@ function M.snapshot()
     connected_lines = true,
     autonomous = true,
     field_repairs = true,
+    redesign = true,
     site_x = o and o.site and o.center.x,
     site_y = o and o.site and o.center.y,
     action = o and o.action,

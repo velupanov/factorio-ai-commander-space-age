@@ -8,6 +8,7 @@ local labels = {
   line = "Build a line",
   row = "Build a row",
   optimize = "Optimize production",
+  redesign = "Redesign production",
   solar = "Build solar field",
   steam = "Build steam power",
   ["iron-plate"] = "Smelt iron",
@@ -30,6 +31,9 @@ local function title(o)
   return name .. (o.item and "   /   " .. o.item or "")
 end
 local function steps(o)
+  if o.refit then
+    return { "Gather", "Position", "Dismantle and rebuild", "Verify production" }
+  end
   if not o.need then
     return { "Join" }
   end
@@ -84,10 +88,20 @@ function P.describe(o, c, a, pending)
     if next(o.missing or {}) then
       r.detail = "Missing  " .. S.list(o.missing)
     end
+    if o.refit then
+      r.detail = ("%d removal(s)   /   %.3g to %.3g/s estimated   "):format(
+        #o.refit.old,
+        o.refit.before,
+        o.refit.after
+      ) .. r.detail
+    end
     if o.departure then
       r.detail = ("%d tiles to (%g, %g)   /   "):format(o.distance, o.center.x, o.center.y) .. r.detail
     end
     return r
+  end
+  if o.sections then
+    r.title = r.title .. ("   /   Section %d of %d"):format(o.index, #o.sections)
   end
   if o.started_at then
     local sec = math.max(0, math.floor((game.tick - o.started_at) / 60))
@@ -114,6 +128,20 @@ function P.describe(o, c, a, pending)
     local start = t.initial or 0
     local target = t.site and t.site.valid and t.site.position
     count(r, S.amount(inv, t.item) - start, t.target - start, t.item .. at(target))
+  elseif stage == "monitoring" then
+    step = journey + 2
+    r.detail = ("Measuring baseline for %.0f seconds"):format(o.window / 60)
+    r.ratio = math.min(1, (game.tick - (o.measure_start or o.started_at)) / o.window)
+  elseif stage == "positioning" then
+    step = journey + 2
+    r.detail = "Walking into reach of all approved machines"
+  elseif stage == "changeover" then
+    step = journey + 3
+    r.ratio = math.min(1, (game.tick - o.change_start) / math.max(1, o.change_ticks))
+    r.detail = ("Preparing to replace %d machine(s) at (%g, %g)"):format(#o.refit.old, o.center.x, o.center.y)
+  elseif stage == "verifying" then
+    step = #list
+    count(r, o.verified or 0, #o.rebuilt, "machines produced a fresh batch")
   elseif stage == "workshop" or stage == "building" then
     step = stage == "workshop" and journey + 2 or o.bots and journey + 1 or #list - (o.line and 1 or 0)
     local job = B.get_job(o.job)

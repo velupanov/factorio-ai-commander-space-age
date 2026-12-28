@@ -10,7 +10,7 @@ key for your connection to the Mac. They do not contain a model API key.
    Keep the Mac awake with Commander running. The destination is in pair\mac.txt
    (TCP 28443 by default). Tailscale is optional for a separate VPN pairing.
 3. Press Win+R, enter %APPDATA%\Factorio\mods and copy just the inner
-   factorio_ai_bridge_0.6.0.zip there. Leave that zip compressed. For portable
+   factorio_ai_bridge_0.7.0.zip there. Leave that zip compressed. For portable
    Factorio use its own mods folder. Disable other copies of AI Bridge.
 4. In Steam, open Factorio > Properties > General > Launch Options. Add
    --enable-lua-udp 27200
@@ -64,6 +64,36 @@ Distant repairs
    The engineer packs parts, walks there, uses local equipment, checks the
    result and follows you again. Keep the game running on the same surface.
    A blocked route or a changed machine can stop the job. Stop interrupts it.
+
+Redesigning an existing line
+   Test on a save copy. Ask how to improve a working line for advice. Try
+   "redesign" or "Перестрой линию" for a proposal. You can add a product
+   name or coordinates. Try "redesign distant" to look beyond 48 tiles.
+
+   redesign balance      Swap two direct-insertion assemblers to improve flow.
+   redesign expand       Move a recovered assembler to a parallel belt bay.
+   redesign upgrade      Upgrade up to three machines and reuse recovered tiers.
+   redesign row X Y      Upgrade 2 to 12 machines along a straight shared belt.
+                         Replace X Y with the coordinates of a machine.
+
+   Check red removals, green placements, parts, expected capacity and outage.
+   Use Cancel to discard. Click Approve or type approve for the displayed plan.
+   After advice, "do it" brings up the proposed job for review. On a displayed
+   order, "do it" approves it. Plain optimize leaves existing machines in place.
+
+   He travels, gathers missing parts and checks the exact machines and connections
+   before dismantling. Give missing transfers items from your backpack. Recovered
+   parts pay for the new layout. Spares stay in his backpack. Burning fuel or a
+   craft in progress may be lost. He tries to restore a failed placement. Stop
+   leaves completed work in place.
+
+   Each section needs at least 60% utilization before work starts. He compares
+   equal samples of actual output and stops a row if output fails to improve.
+   For deliberate spare capacity try "redesign capacity row X Y". He still
+   checks that every rebuilt machine makes a new batch. Use normal-quality
+   assemblers or stone furnaces on solid recipes, with real input and output
+   arms. He skips wired or moduled machines and protected sites. Existing belts,
+   trains and pipes stay in place.
 
 A first test
    1. Type follow me and approve. The engineer arrives empty-handed.

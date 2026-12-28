@@ -76,6 +76,7 @@ local function nearby(p, order, source)
     local eligible = {}
     for _, e in ipairs(sites) do
       local skip = e == order.exclude
+        or (order.protect and order.protect[e.unit_number])
         or e == order.station
         or (order.skip_site and util.dist(e.position, order.skip_site) <= order.radius)
       for _, zone in ipairs(zones) do
@@ -140,8 +141,13 @@ local function plan_for(p, c, order, direct_only)
     for _, e in ipairs(sites) do
       seen[e.unit_number] = true
     end
-    local home =
-      { center = order.departure, radius = order.radius, exclude = order.exclude, station = order.station }
+    local home = {
+      center = order.departure,
+      radius = order.radius,
+      exclude = order.exclude,
+      station = order.station,
+      protect = order.protect,
+    }
     for _, e in ipairs(nearby(p, home, "factory")) do
       if not seen[e.unit_number] then
         origin[#origin + 1] = e

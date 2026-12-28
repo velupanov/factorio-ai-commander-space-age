@@ -14,7 +14,7 @@ end
 
 function P.show(p, o)
   P.clear()
-  if not o.line then
+  if not o.line and not o.refit then
     return
   end
   local list = {}
@@ -46,6 +46,21 @@ function P.show(p, o)
       use_rich_text = false,
       text = text,
     })
+  end
+  if o.refit then
+    local red = { 1, 0.22, 0.2 }
+    for i, slot in ipairs(o.refit.old) do
+      box(slot.x, slot.y, slot.burner and 1 or 1.5, red)
+      label(slot, "Remove " .. slot.name, red)
+      label({ x = slot.x, y = slot.y + 1.4 }, "Build " .. o.refit.replace[i], machine)
+    end
+    for _, spec in ipairs(o.refit.extra) do
+      box(spec.x, spec.y, spec.half, machine)
+      if spec.item then
+        label(spec, "Reuse " .. spec.name, machine)
+      end
+    end
+    return
   end
   for _, span in ipairs(o.line.links) do
     add(rendering.draw_line, { from = span[1], to = span[2], width = 3, color = power })

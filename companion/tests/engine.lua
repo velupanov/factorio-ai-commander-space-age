@@ -403,6 +403,7 @@ end
 
 -- INSERT_LINES
 -- INSERT_FIELD
+-- INSERT_REDESIGN
 real_script.on_nth_tick(5, function()
   local s = _G.game.surfaces[1]
   desktop.index, desktop.name, desktop.position = 1, "Alice", { x = 0, y = 0 }
@@ -413,7 +414,7 @@ real_script.on_nth_tick(5, function()
   local c = A.entity_of("main")
   local phase = storage.test_phase
   -- FIELD_ONLY
-  if phase:find("^field_") then
+  if phase:find("^field_") or phase:find("^red_") then
     desktop.position = storage.test_leader.position
   end
   if phase == "field_work" or phase == "field_return" then
@@ -426,6 +427,15 @@ real_script.on_nth_tick(5, function()
     log(text)
   end
   Work.tick(handlers, desktop, say)
+  if phase == "red_missing" then
+    local o = assert(storage.companion_work.order)
+    assert(o.site.valid and not o.rebuilt)
+    if o.stage == "waiting" then
+      Work.stop(desktop)
+      storage.test_phase = "red_retry"
+    end
+    return
+  end
   if phase == "optimized" then
     assert(c.crafting_queue_size == 0)
   end
@@ -438,6 +448,23 @@ real_script.on_nth_tick(5, function()
     storage.stages = storage.stages or {}
     if progress.ratio and progress.ratio > 0 and progress.ratio < 1 then
       storage.stages[storage.companion_work.order.stage] = true
+    end
+    if phase == "red_row" then
+      interrupt_redesign(s)
+    end
+    if phase == "red_work" and _G.game.tick % 1200 == 0 and storage.rstate.plan.rebuilt then
+      for _, v in ipairs(storage.rstate.plan.rebuilt) do
+        log(
+          "Test output "
+            .. v.item
+            .. " #"
+            .. v.entity.products_finished
+            .. " status "
+            .. v.entity.status
+            .. " at "
+            .. v.entity.position.x
+        )
+      end
     end
     if phase == "field_work" then
       local stage = storage.companion_work.order.stage
@@ -571,6 +598,10 @@ real_script.on_nth_tick(5, function()
     field_start(s, c)
   elseif phase:find("^field_") then
     test_field(s, c, phase)
+  elseif phase == "begin_redesign" then
+    stage_redesign(s, c, "expand")
+  elseif phase:find("^red_") then
+    test_redesign(s, c, phase)
   elseif phase ~= "done" then
     test_lines(s, c, phase)
   end

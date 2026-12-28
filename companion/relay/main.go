@@ -101,7 +101,7 @@ func firstReplyTimeout(request []byte, normal time.Duration) time.Duration {
 	}
 	if json.Unmarshal(request, &msg) == nil {
 		switch msg.Cmd {
-		case "map_search", "map_chunks", "map_area", "world", "statistics", "power", "repair_sites", "preview_optimization", "propose":
+		case "map_search", "map_chunks", "map_area", "world", "statistics", "power", "repair_sites", "preview_redesign", "preview_optimization", "propose":
 			return 15 * time.Second
 		}
 	}

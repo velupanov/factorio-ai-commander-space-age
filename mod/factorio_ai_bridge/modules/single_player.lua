@@ -161,7 +161,7 @@ local function action(p, id, text)
     if owner == p.index and execute_text(cmd) then
       if pending then
         UI.say(p, text, "You")
-        if pending.action == "optimize" then
+        if pending.action == "optimize" or pending.action == "redesign" then
           return action(p, "approve")
         end
         say(p, "Review the displayed order and click Approve to run it.")
@@ -171,7 +171,7 @@ local function action(p, id, text)
         suggestion = nil
         UI.say(p, text, "You")
         if compared or draft.expires <= game.tick or draft.args.surface ~= p.surface.index then
-          say(p, "Please specify which machine to repair so I can prepare a fresh plan.")
+          say(p, "Please specify which machine to work on so I can prepare a fresh plan.")
         elseif draft.site and not draft.site.valid then
           say(p, "That machine no longer exists. Please request a new plan.")
         else
@@ -316,6 +316,7 @@ local function snapshot(player)
 end
 
 local errors = {
+  redesign = "No safe redesign found. Select a connected normal-quality assembler or stone furnace without modules, wires or a locked recipe. Check research and room for expansion.",
   healthy = "No safe repair found. Specify an existing problem machine or a production line to expand.",
   site_changed = "That location needs an owned, stalled assembler, furnace or dry boiler with a supported repair.",
   no_distant = "No supported stalled machine found beyond 48 tiles on this surface.",
@@ -371,7 +372,8 @@ propose = function(h, p, a, expected)
   end
   res.approval = true
   Dialog.record(p, "Order preview (requires local approval)", o.description)
-  local instruction = o.action == "optimize" and " Type do it, approve or cancel within two game minutes."
+  local instruction = (o.action == "optimize" or o.action == "redesign")
+      and " Type do it, approve or cancel within two game minutes."
     or " Type approve or cancel within two game minutes."
   UI.say(p, o.description .. instruction, "Order")
   refresh(p)
@@ -459,9 +461,11 @@ local function dispatch(h, p, r, id, source)
   if cmd == "repair_sites" then
     return Work.sites(p, a)
   end
-  if cmd == "preview_optimization" then
+  if cmd == "preview_optimization" or cmd == "preview_redesign" then
     local args = {
-      action = "optimize",
+      action = cmd == "preview_redesign" and "redesign" or "optimize",
+      strategy = a.strategy,
+      capacity = a.capacity,
       item = a.item,
       mode = a.mode,
       x = a.x,
@@ -481,7 +485,9 @@ local function dispatch(h, p, r, id, source)
           site = e,
           expires = game.tick + 7200,
           args = {
-            action = "optimize",
+            action = o.action,
+            strategy = o.refit and o.refit.strategy,
+            capacity = o.refit and o.refit.capacity,
             item = o.item,
             mode = a.mode,
             x = e.position.x,

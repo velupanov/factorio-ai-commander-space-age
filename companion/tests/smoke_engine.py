@@ -31,13 +31,21 @@ with tempfile.TemporaryDirectory(dir=root / "dist") as temp:
         )
     sp = mod / "modules/single_player.lua"
     field_only = "--field-only" in sys.argv
+    redesign_only = "--redesign-only" in sys.argv
+    first = 'if phase=="craft" then stage_redesign(s,c,"expand") return end' if redesign_only else ""
+    if field_only:
+        first = 'if phase=="craft" then field_start(s,c) return end'
+    field = (here / "field.lua").read_text()
+    if field_only:
+        field = field.replace('"begin_redesign"', '"done"')
     # The Lua global 'game' only becomes available when the game starts.
     harness = (
         (here / "engine.lua")
         .read_text()
         .replace("-- INSERT_LINES", (here / "lines.lua").read_text())
-        .replace("-- INSERT_FIELD", (here / "field.lua").read_text())
-        .replace("-- FIELD_ONLY", 'if phase=="craft" then field_start(s,c) return end' if field_only else "")
+        .replace("-- INSERT_FIELD", field)
+        .replace("-- INSERT_REDESIGN", (here / "redesign.lua").read_text())
+        .replace("-- FIELD_ONLY", first)
         .replace("-- INSERT_MODULE", sp.read_text().rstrip().removesuffix("return M"))
     )
     for kind in ("iron-plate", "steam"):
@@ -50,6 +58,19 @@ with tempfile.TemporaryDirectory(dir=root / "dist") as temp:
         controller.read_text().replace(
             "local pl = game.get_player(t.player)",
             "local pl = storage.test_leader or game.get_player(t.player)",
+        )
+    )
+    # In the disposable mod only, fail the second placement once. Both original
+    # machines must be reconstructed from real recovered items in the same tick.
+    worker = mod / "modules/redesign_work.lua"
+    needle = "local function place(c, s, name, created)"
+    body = worker.read_text()
+    assert body.count(needle) == 1
+    worker.write_text(
+        body.replace(
+            needle,
+            needle
+            + "\n  if storage.test_failed_placement and #created==1 then storage.test_failed_placement=nil;return end",
         )
     )
     control = mod / "control.lua"
@@ -73,6 +94,8 @@ with tempfile.TemporaryDirectory(dir=root / "dist") as temp:
             "/factorio/bin/x64/factorio",
             "--mod-directory",
             "/fixture/mods",
+            "--map-gen-seed",
+            "62007",
             "--create",
             "/fixture/test.zip",
         ],
@@ -88,11 +111,11 @@ with tempfile.TemporaryDirectory(dir=root / "dist") as temp:
     print("COMMANDER_SMOKE_OK LONG_CHAT_OK MAP_SEARCH_OK")
     run = subprocess.run(
         [
-            *run.args[:-2],
+            *run.args[:-4],
             "--benchmark",
             "/fixture/test.zip",
             "--benchmark-ticks",
-            "16500" if field_only else "39000",
+            "38000" if redesign_only else "16500" if field_only else "71000",
             "--benchmark-runs",
             "1",
         ],
@@ -102,8 +125,22 @@ with tempfile.TemporaryDirectory(dir=root / "dist") as temp:
         check=False,
     )
     checks = ["FIELD_APPROVAL_OK", "DISTANT_REPAIR_OK", "WALKED_HOME_OK"]
-    if not field_only:
+    if redesign_only:
+        checks = []
+    elif not field_only:
         checks += ["TEAMMATE_LINE_OK", "FURNACE_REPAIR_OK"]
+    if not field_only:
+        checks += [
+            "REDESIGN_EXPAND_OK",
+            "REDESIGN_BALANCE_OK",
+            "REDESIGN_REUSE_OK",
+            "REDESIGN_ROLLBACK_OK",
+            "REDESIGN_LOW_OK",
+            "REDESIGN_FURNACE_OK",
+            "REDESIGN_ROW_OK",
+            "REDESIGN_STOP_OK",
+            "REDESIGN_STALE_OK",
+        ]
     if run.returncode or not all(check in run.stdout for check in checks):
         raise SystemExit(
             "\n".join(
@@ -113,7 +150,7 @@ with tempfile.TemporaryDirectory(dir=root / "dist") as temp:
             )[-2500:]
         )
     print(" ".join(checks))
-    if field_only:
+    if field_only or redesign_only:
         sys.exit(0)
     print(
         "DIALOG_RELOAD_OK MAP_STATS_OK TEAMMATE_LINE_OK CONNECTED_LINE_OK AUTONOMOUS_WORK_OK ROBOT_PRODUCTION_OK LIVE_PROGRESS_OK FURNACE_REPAIR_OK"
