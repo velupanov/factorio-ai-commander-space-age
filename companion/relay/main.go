@@ -22,7 +22,7 @@ import (
 )
 
 const maxCommand = 48000
-const maxParts = 65
+const maxParts = 1400
 
 var errNoReply = errors.New("no Factorio reply")
 
@@ -39,7 +39,7 @@ func callGame(game *net.UDPConn, request []byte, timeout time.Duration) ([]byte,
 	buf := make([]byte, 65535)
 	var result []byte
 	total := 1
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(120 * time.Second)
 	for part := 1; part <= total; part++ {
 		msg := fmt.Appendf(nil, "FC1 %s %d\n", id, part)
 		if part == 1 {
@@ -47,7 +47,11 @@ func callGame(game *net.UDPConn, request []byte, timeout time.Duration) ([]byte,
 		}
 		ok := false
 		for retry := 0; retry < 3 && !ok; retry++ {
-			end := time.Now().Add(timeout)
+			wait := timeout
+			if part == 1 && len(request) < 2048 {
+				wait = firstReplyTimeout(request, timeout)
+			}
+			end := time.Now().Add(wait)
 			if end.After(deadline) {
 				end = deadline
 			}
@@ -87,6 +91,21 @@ func callGame(game *net.UDPConn, request []byte, timeout time.Duration) ([]byte,
 		return nil, errors.New("invalid game reply")
 	}
 	return compact.Bytes(), nil
+}
+
+// Full-surface queries on a large factory can span several seconds of wall time.
+// Keep the usual short timeout for polling, missing games and individual fragments.
+func firstReplyTimeout(request []byte, normal time.Duration) time.Duration {
+	var msg struct {
+		Cmd string `json:"cmd"`
+	}
+	if json.Unmarshal(request, &msg) == nil {
+		switch msg.Cmd {
+		case "map_search", "map_chunks", "map_area", "world", "statistics", "power":
+			return 15 * time.Second
+		}
+	}
+	return normal
 }
 
 func relay(conn net.Conn, game *net.UDPConn) error {

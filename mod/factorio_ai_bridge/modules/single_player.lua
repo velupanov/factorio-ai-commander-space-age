@@ -1,12 +1,15 @@
 -- The network session, voice requests and unapproved proposals are never saved.
 local Preview = require("modules.plan_preview")
 local UI = require("modules.companion_ui")
+local Dialog = require("modules.dialog")
+local World = require("modules.world_map")
 local Materials = require("modules.materials")
 local Work = require("modules.teammate")
 local M = {}
 local port, session, owner, pending, last, queue, next_audit
 local handlers, listening, read_aloud, speech, last_poll, thinking
 local CHUNK = 48000
+local question, incoming
 local function active()
   return owner and not game.is_multiplayer() and game.get_player(owner)
 end
@@ -35,17 +38,18 @@ local function command(text)
   return commands_ru[folded] or folded:gsub("^дать ", "give ")
 end
 
-local function say(p, text)
+local function say(p, text, asked)
+  Dialog.record(p, asked, text)
   UI.say(p, text)
-  if read_aloud and session and p.index == owner then
+  if read_aloud and session and p.index == owner and #text <= 2000 then
     speech = text
   end
 end
 local function refresh(p)
   local linked = owner == p.index
-  local online = linked and session and last_poll and game.tick - last_poll < 3600
+  local online = linked and session and last_poll and game.tick - last_poll < (thinking and 54000 or 3600)
   local status = not linked and "Offline" or online and "Connected" or "Waiting for relay"
-  if thinking and game.tick - thinking > 10800 then
+  if thinking and game.tick - thinking > 54000 then
     thinking = nil
   end
   local work
@@ -73,11 +77,13 @@ local function refresh(p)
 end
 local function reset(index)
   Preview.clear()
+  question, incoming = nil, nil
   owner, queue, pending, session, last, port = index, {}, nil, nil, nil, nil
   listening, read_aloud, speech, last_poll, thinking = nil, false, nil, nil, nil
 end
 local function link(p)
   reset(p.index)
+  Dialog.cursor(p)
   UI.open(p)
   UI.say(p, "Waiting for the local relay. Keep the game unpaused.")
   refresh(p)
@@ -107,6 +113,7 @@ local function action(p, id, text)
   elseif id == "clear" then
     reset(owner)
     UI.clear(p)
+    Dialog.clear(p)
   elseif id == "stop" then
     pending = nil
     Preview.clear()
@@ -127,12 +134,13 @@ local function action(p, id, text)
   elseif id == "mic" and session and not listening then
     listening = { id = tostring(game.tick), start = game.tick }
   elseif id == "send" then
-    text = (text or ""):match("^%s*(.-)%s*$")
-    if text == "" or #text > 2000 then
-      UI.say(p, "Enter up to 2000 bytes.")
+    text = (text or ""):gsub("^%s+", "")
+    text = text:match("^.*%S") or ""
+    if text == "" or #text > 8000000 then
+      UI.say(p, "Enter a message up to 8 MB. Split larger messages before sending.")
       return false
     end
-    local cmd = command(text)
+    local cmd = #text <= 500 and command(text) or ""
     local name, n = cmd:match("^give ([%w%-_]+) (%d+)$")
     if cmd == "clear" then
       return action(p, "clear")
@@ -253,6 +261,9 @@ local function snapshot(player)
     x = math.floor(player.position.x),
     y = math.floor(player.position.y),
     surface = player.surface.name,
+    surface_index = player.surface.index,
+    world_view = true,
+    long_chat = true,
     unlocked = unlocked,
     teammate = Work.snapshot(),
   }
@@ -307,6 +318,7 @@ local function propose(h, p, a)
     log("[Engineer] Preview: " .. tostring(err))
   end
   res.approval = true
+  Dialog.record(p, "Order preview (requires local approval)", o.description)
   UI.say(p, o.description .. " Type approve or cancel within two game minutes.", "Order")
   refresh(p)
   return res
@@ -332,7 +344,8 @@ local function dispatch(h, p, r, id, source)
     end
     local event = table.remove(queue, 1)
     if event and event.question then
-      thinking = game.tick
+      question, thinking = event.question, game.tick
+      event.dialog = Dialog.cursor(p)
     end
     if not event and game.tick >= next_audit and not pending then
       event = { alert = "audit" }
@@ -348,11 +361,41 @@ local function dispatch(h, p, r, id, source)
       speak = speak,
     }
   end
+  if cmd == "text_part" then
+    assert(a.kind == "reply" or a.kind == "compact")
+    if a.index == 1 then
+      incoming = { kind = a.kind, through = a.through, parts = {}, size = 0 }
+    end
+    assert(incoming and incoming.kind == a.kind and incoming.through == a.through)
+    assert(#incoming.parts + 1 == a.index and type(a.message) == "string" and #a.message > 0)
+    incoming.size = incoming.size + #a.message
+    assert(incoming.size <= 10000000 and a.index <= 1600)
+    incoming.parts[a.index] = a.message
+    if not a.final then
+      return { received = a.index }
+    end
+    cmd = incoming.kind
+    a.message = table.concat(incoming.parts)
+    incoming = nil
+  end
+  if cmd == "history" then
+    return Dialog.page(p, a)
+  end
+  if cmd == "compact" then
+    return Dialog.compact(p, a.through, a.summary or a.message)
+  end
   if cmd == "reply" then
-    thinking = nil
-    assert(type(a.message) == "string" and #a.message <= 2000)
-    say(p, a.message)
+    assert(type(a.message) == "string")
+    if a.record == false then
+      UI.say(p, a.message)
+    else
+      say(p, a.message, question)
+    end
+    thinking, question, incoming = nil, nil, nil
     return { sent = true }
+  end
+  if World.tools[cmd] then
+    return World.tools[cmd](p, a)
   end
   if cmd == "factory_floor" then
     assert(type(a.items) == "table" and #a.items <= 12)
@@ -368,7 +411,8 @@ local function dispatch(h, p, r, id, source)
   end
   local q = { surface = p.surface.name }
   if cmd == "power" then
-    return { budget = h.power_budget(q), sample = h.power(q) }
+    q.surface = World.surface(p, a).name
+    return { surface = q.surface, budget = h.power_budget(q), sample = h.power(q) }
   end
   if cmd == "audit" then
     q.center, q.radius = p.position, math.min(128, math.max(8, tonumber(a.radius) or 64))
@@ -417,7 +461,7 @@ local function packet(h, e)
       return dispatch(h, p, helpers.json_to_table(body), id, e.source_port)
     end)
     local encoded, out = pcall(helpers.table_to_json, { ok = ok, data = ok and data or nil })
-    if not encoded or #out > 64 * CHUNK then
+    if not encoded or #out > 1399 * CHUNK then
       out = '{"ok":false}'
     end
     local parts, start = {}, 1

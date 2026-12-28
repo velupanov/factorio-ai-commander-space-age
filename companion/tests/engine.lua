@@ -57,6 +57,7 @@ local function widget(spec, parent)
     node.focused = true
   end
   node.force_auto_center = function() end
+  node.scroll_to_top = function() end
   node.scroll_to_bottom = function()
     node.scrolled = true
   end
@@ -101,7 +102,12 @@ function M.smoke()
     if not wire then
       return nil
     end
-    local out = api.json_to_table(wire:match("\n(.*)$"))
+    local parts = { wire:match("\n(.*)$") }
+    for i = 2, tonumber(wire:match(" (%d+)\n")) do
+      receiver({ payload = "FC1 " .. id .. " " .. i .. "\n", source_port = 45678, player_index = 1 })
+      parts[i] = wire:match("\n(.*)$")
+    end
+    local out = api.json_to_table(table.concat(parts))
     if out.ok then
       return out.data
     end
@@ -112,7 +118,11 @@ function M.smoke()
   cmd("link")
   assert(send("poll") == nil)
   desktop.multiplayer = false
+  storage.companion_history =
+    { [1] = { { from = "You", message = "Old question" }, { from = "Engineer", message = "Old answer" } } }
   cmd("link")
+  assert(Dialog.page(desktop, { start = 1, last = 1 }).rows[1].answer == "Old answer")
+  action(desktop, "clear")
   local w = assert(desktop.gui.screen.fai_engineer_window)
   local field = w.compose.fai_chat_input
   assert(field.focused)
@@ -136,6 +146,45 @@ function M.smoke()
       and request.context.teammate.autonomous
   )
   assert(send("reply", { message = "Проверяю производство." }).sent)
+  do
+    local prev = send("history", { start = 1, last = 1 }).rows[1]
+    assert(prev.question == request.event.question and prev.answer == "Проверяю производство.")
+    click(w.compose.fai_chat_expand)
+    local big = string.rep("план⚙\n", 6800) .. "конец"
+    w.fai_chat_long.text = big
+    click(w.compose.fai_chat_send)
+    local event = send("poll").event
+    assert(event.question == big and event.dialog.last == 1)
+    local part = string.rep("дальше ", 1700)
+    assert(send("text_part", { kind = "reply", index = 1, final = false, message = part }).received == 1)
+    assert(send("text_part", { kind = "reply", index = 3, final = true, message = "wrong" }) == false)
+    assert(send("text_part", { kind = "reply", index = 2, final = true, message = part }).sent)
+    assert(w.navigation.fai_chat_newer.enabled)
+    click(w.navigation.fai_chat_newer)
+    click(w.navigation.fai_chat_older)
+    click(w.compose.fai_chat_expand)
+    assert(field.visible)
+    cmd("unlink")
+    cmd("link")
+    session = send("poll").session
+    local saved = send("history", { start = 1, last = 2 }).rows
+    assert(#saved == 2 and saved[2].question == big and saved[2].answer == part .. part)
+    assert(send("compact", { through = 3, summary = "invalid" }) == false)
+    assert(send("compact", { through = 1, summary = "Задача" }).first == 2)
+    assert(send("history", { start = 1, last = 2 }) == false)
+    assert(send("history", { start = 2, last = 2 }).rows[1].answer == part .. part)
+    cmd("ask", "Какой план?")
+    local mem = send("poll").event.dialog
+    assert(mem.summary == "Задача" and mem.first == 2 and mem.last == 2)
+    assert(send("reply", { message = "Ответ" }).sent)
+    assert(send("world").rows[1].surface == s.index)
+    assert(send("map_area", { x = 80000, y = 80000 }).total == 0)
+    assert(send("map_search", { surface = 888888 }) == false)
+    assert(send("statistics", { group = "items", period = "ten_minutes", items = { "iron-plate" } }).total == 1)
+    assert(send("statistics", { group = "fluids" }).total >= 0)
+    assert(send("statistics", { group = "buildings" }).total >= 0)
+    assert(send("statistics", { group = "kills" }).total >= 0)
+  end
   assert(send("power").budget.use_w >= 0)
   assert(send("audit").machines >= 0)
   assert(send("production", { items = { "iron-plate" } })["iron-plate"])
@@ -257,6 +306,33 @@ function M.smoke()
   chest.insert({ name = "iron-plate", count = 4 })
   local belt = make("transport-belt", 3.5, 1.5)
   assert(belt.get_transport_line(1).insert_at_back({ name = "copper-plate", count = 1 }))
+  do
+    s.request_to_generate_chunks({ 1024, 1024 }, 1)
+    s.force_generate_chunk_requests()
+    local far = make("iron-chest", 1024.5, 1024.5)
+    far.insert({ name = "copper-plate", count = 77 })
+    local distant = send("map_search", { type = "container", x = 1024, y = 1024, radius = 4 })
+    assert(distant.total == 1 and distant.rows[1].contents["copper-plate"] == 77)
+    assert(send("map_search", { name = "iron-chest" }).total >= 2)
+    local many = {}
+    for i = 1, 85 do
+      many[i] = make("wooden-chest", 1025.5 + i % 10, 1025.5 + math.floor(i / 10))
+    end
+    local first = send("map_search", { name = "wooden-chest", x = 1030, y = 1030, radius = 12 })
+    local second =
+      send("map_search", { name = "wooden-chest", x = 1030, y = 1030, radius = 12, offset = first.next_offset })
+    assert(first.total == 85 and #first.rows == 80 and first.next_offset == 80)
+    assert(#second.rows == 5 and not second.next_offset)
+    for _, box in ipairs(many) do
+      box.destroy()
+    end
+    assert(send("map_search", { name = "transport-belt" }).rows[1].name == "transport-belt")
+    local found = send("map_search", {})
+    assert(found.total >= 3 and found.by_name["iron-chest"] >= 2)
+    assert(far.get_item_count("copper-plate") == 77)
+    assert(send("map_chunks", {}).total >= 0)
+    assert(send("map_area", { x = 0, y = 0 }).total >= 0)
+  end
   assert(send("propose", { action = "belt", item = "copper-plate", count = 1 }).approval)
   cmd("approve")
   for i = 1, 5 do
@@ -295,7 +371,7 @@ function M.smoke()
   for i = 1, 85 do
     UI.say(desktop, "message " .. i)
   end
-  assert(#storage.companion_history[1] == 80)
+  assert(#storage.companion_history[1] > 85 and w.navigation.fai_chat_older.enabled)
   click(w.options.fai_chat_clear)
   assert(field.text == "")
   click(desktop.gui.top.fai_chat_toggle)
@@ -308,11 +384,19 @@ function M.smoke()
   reopened.activity = nil -- simulate reopening a window saved by 0.3.0
   refresh(desktop)
   assert(desktop.gui.screen.fai_engineer_window.compose.fai_chat_input.text == "черновик")
-  assert(#storage.companion_history[1] == 0 and not pending)
+  assert(
+    #storage.companion_history[1] == 0
+      and Dialog.cursor(desktop).last == 0
+      and not Dialog.cursor(desktop).summary
+      and not pending
+  )
   assert(send("reply", { message = "stale" }).relink)
   session = send("poll").session
   cmd("unlink")
   assert(send("poll") == nil)
+  Dialog.record(desktop, "One", "Old")
+  Dialog.record(desktop, "Сохрани", "Рецепт")
+  Dialog.compact(desktop, 1, "First")
   storage.test_phase = "craft"
   log("COMMANDER_SMOKE_OK")
 end
@@ -351,6 +435,9 @@ real_script.on_nth_tick(5, function()
     return
   end
   if phase == "craft" then
+    local memory = Dialog.cursor(desktop)
+    assert(memory.first == 2 and memory.last == 2 and memory.summary == "First")
+    assert(Dialog.page(desktop, { start = 2, last = 2 }).rows[1].answer == "Рецепт")
     assert(c.get_item_count("iron-gear-wheel") == 3)
     assert(c.get_item_count("iron-plate") == 0)
     local o, r =
@@ -366,6 +453,35 @@ real_script.on_nth_tick(5, function()
   elseif phase == "line" then
     local machine = assert(s.find_entity("assembling-machine-1", { 17.5, 8.5 }))
     assert(machine.get_recipe().name == "iron-gear-wheel")
+    -- Benchmark mode has no connected player and does not update a force chart.
+    -- Supply one known chart cell, then use real terrain and entity queries.
+    local chart = World.tools.map_area(desktop, { x = 1024, y = 1024 })
+    assert((chart.total > 0) == desktop.force.is_chunk_charted(s, { 32, 32 }))
+    local function visible(live)
+      return {
+        surface = s,
+        force = {
+          is_chunk_charted = function(_, c)
+            return c.x == 32 and c.y == 32
+          end,
+          is_chunk_visible = function()
+            return live
+          end,
+        },
+      }
+    end
+    local fog = World.tools.map_area(visible(false), { x = 1024, y = 1024 })
+    assert(fog.total == 1 and not next(fog.rows[1].terrain) and not next(fog.rows[1].resources))
+    local live = World.tools.map_area(visible(true), { x = 1024, y = 1024 })
+    assert(live.total == 1 and next(live.rows[1].terrain))
+    local view = World.tools.world(visible(true), {}).rows[1]
+    assert(view.charted == 1 and view.max_x == 1055 and view.visible == 1)
+    local chunks = World.tools.map_chunks(visible(false), {})
+    assert(chunks.total == 1 and not chunks.rows[1].visible)
+    local production = World.tools.statistics(desktop, { group = "items", items = { "iron-gear-wheel" } })
+    assert(production.rows[1].name == "iron-gear-wheel")
+    local search = World.tools.map_search(desktop, { recipe = "iron-gear-wheel" })
+    assert(search.total >= 1 and search.rows[1].recipe == "iron-gear-wheel")
     assert(c.get_item_count("assembling-machine-1") == 0)
     local input = assert(s.find_entity("iron-chest", { 14.5, 8.5 }))
     input.insert({ name = "iron-plate", count = 4 })

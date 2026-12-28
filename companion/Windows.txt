@@ -10,7 +10,7 @@ key for your connection to the Mac. They do not contain a model API key.
    Keep the Mac awake with Commander running. The destination is in pair\mac.txt
    (TCP 28443 by default). Tailscale is optional for a separate VPN pairing.
 3. Press Win+R, enter %APPDATA%\Factorio\mods and copy just the inner
-   factorio_ai_bridge_0.4.0.zip there. Leave that zip compressed. For portable
+   factorio_ai_bridge_0.5.0.zip there. Leave that zip compressed. For portable
    Factorio use its own mods folder. Disable other copies of AI Bridge.
 4. In Steam, open Factorio > Properties > General > Launch Options. Add
    --enable-lua-udp 27200
@@ -29,7 +29,9 @@ For example, it counts physical robot placements separately from ghosts.
 A shortage appears above chat with the required items. Hover for the full list.
 Close hides the window while the engineer keeps working.
 
-Type a message and use Enter or Send. Click Approve or type approve for the displayed job. One order
+Type a message and use Enter or Send. Use + for a multiline draft and click
+Send when ready. Older and Newer page through chat and long answers.
+Click Approve or type approve for the displayed job. One order
 is pending at a time for two minutes of simulation. Cancel discards it. Stop
 interrupts work and following. Previously placed buildings and ghosts stay.
 You can also use /fai-ask TEXT, /fai-approve, /fai-cancel and /fai-stop.
@@ -38,6 +40,18 @@ Write in any language your model understands. Replies follow your latest
 message. Buttons, local status messages and prototype names stay in English.
 For example, try "Построй линию электронных схем. Подведи ленты и питание."
 Russian shortcuts include следуй за мной, одобряю, отмена, стоп and очистить.
+
+Map and memory
+   Ask "Find all idle assemblers on the whole planet. Give coordinates and
+   compare iron plate production and consumption over the last ten minutes."
+   You can also ask about another explored surface, power networks, fluids,
+   construction statistics or visible ore patches. Buildings can be inspected
+   at any distance. Repairs and pickup still need a nearby site and materials.
+   The audit and optimize shortcuts stay local.
+   Name a warehouse, save, reload, use /fai-link and ask for its name again.
+   Chat belongs to this player and save. Older turns are summarized as the
+   context fills. Recent messages and the visible transcript remain available.
+   If a message alone exceeds the model limit, split it into smaller parts.
 
 A first test
    1. Type follow me and approve. The engineer arrives empty-handed.
@@ -127,13 +141,14 @@ Voice and history
    desktop recognizer, a working microphone and a local voice. Dictation
    prefers the Windows regional language. Russian playback needs an installed
    Russian desktop voice. No microphone audio goes to the Mac.
-   Clear erases the last 80 entries in this save, any draft, pending messages
+   Long replies are displayed in chat. Voice playback is for short replies.
+   Clear erases chat and its summary in this save, any draft, pending messages
    and approval. It resets the Mac conversation. Approved work continues.
    Earlier saves, backups and the game's own console history are separate.
 
 Local power and production alerts run without AI. The Mac can send your typed
-or confirmed messages, player name, recent conversation and selected factory
-measurements to OpenAI. Keep personal details and credentials out of chat.
+or confirmed messages, player name, conversation history and summary, and
+selected map and factory measurements to OpenAI. Keep personal details and credentials out of chat.
 Only use this setup on a trusted PC. Other local apps can access localhost UDP.
 
 Use /fai-unlink to disconnect the save and close the relay window to quit.

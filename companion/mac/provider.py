@@ -15,6 +15,8 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlsplit
 
+from conversation import messages
+
 HOME = Path.home() / "Library/Application Support/Factorio Commander"
 AUTH = "https://auth.openai.com"
 API = "https://api.openai.com/v1"
@@ -22,7 +24,12 @@ GRANT = "chatgpt.tokens.use.direct"
 DYNAMIC = "dynamic_agent_client"
 TOKEN = AUTH + "/api/accounts/oauth/token"
 DISCOVERY = AUTH + "/.well-known/openid-configuration"
-LIMIT = 2_000_000
+LIMIT = 16_000_000
+ASTRA = "gpt-6.3-astra"
+
+
+class ContextExceeded(Exception):
+    pass
 
 
 class ProviderError(Exception):
@@ -49,7 +56,7 @@ def request(url, token=None, body=None, form=False):
     address = urlsplit(url)
     if address.scheme != "https" or address.netloc not in ("auth.openai.com", "api.openai.com"):
         raise ProviderError("Unexpected provider endpoint.")
-    conn = http.client.HTTPSConnection(address.netloc, timeout=90)
+    conn = http.client.HTTPSConnection(address.netloc, timeout=300)
     try:
         # Construct a new request. No forwarded HTTP headers, cookies, client identifiers or redirects.
         headers = {}
@@ -57,10 +64,16 @@ def request(url, token=None, body=None, form=False):
             headers["Authorization"] = "Bearer " + token
         if body is not None:
             headers["Content-Type"] = "application/x-www-form-urlencoded" if form else "application/json"
-            body = (urlencode(body) if form else json.dumps(body, allow_nan=False)).encode()
+            body = (
+                urlencode(body)
+                if form
+                else json.dumps(body, allow_nan=False, ensure_ascii=False, separators=(",", ":"))
+            ).encode()
         conn.request("POST" if body is not None else "GET", address.path, body, headers)
         res = conn.getresponse()
         if res.status != 200:
+            if res.status in (400, 413) and b"context_length_exceeded" in res.read(65536):
+                raise ContextExceeded
             raise ProviderError(f"Provider returned HTTP {res.status}.")
         yield res
     finally:
@@ -252,7 +265,7 @@ def streamed(res):
     size = 0
     while line := res.readline(LIMIT):
         size += len(line)
-        if size > LIMIT:
+        if size > 256_000_000:
             break
         if not line.startswith(b"data:"):
             continue
@@ -265,6 +278,8 @@ def streamed(res):
         if event["type"] == "response.completed" and text:
             return "".join(text)
         if event["type"] in ("response.incomplete", "response.failed", "error"):
+            if b"context_length_exceeded" in data:
+                raise ContextExceeded
             break
     raise ProviderError("Incomplete ChatGPT response.")
 
@@ -272,36 +287,50 @@ def streamed(res):
 class Model:
     def __init__(self, backend, name=None):
         self.backend = backend
+        self.name = name or ASTRA
+        self.effort = "high" if self.name == ASTRA else None
+        self.window = 922000 if self.name == ASTRA else 128000
         if backend == "plan":
             models = fetch(API + "/models", token=plan_token())["models"]
-            choices = [m["slug"] for m in models if m.get("visibility") == "list"]
-            if not choices or (name and name not in choices):
-                raise ProviderError("Select an available model from this account.")
-            self.name = name or choices[0]
+            info = next((m for m in models if m.get("visibility") == "list" and m["slug"] == self.name), None)
+            if not info:
+                raise ProviderError("Selected model unavailable on this account.")
+            self.default_window = info.get("context_window") or self.window
+            self.window = info.get("max_context_window") or self.default_window
+            levels = {x["effort"] for x in info.get("supported_reasoning_levels", [])}
+            if self.name == ASTRA and "adaptive" in levels:
+                self.effort = "adaptive"
+            if self.effort and levels and self.effort not in levels:
+                raise ProviderError("Requested reasoning level unavailable.")
         elif backend == "api":
             api_key()
-            self.name = name or "gpt-5-mini"
         else:
             raise ProviderError("Invalid backend.")
-        print(f"Using {backend} model {self.name}.")
+        print(
+            f"Using {backend} model {self.name}, reasoning {self.effort or 'default'}, window {self.window}."
+        )
 
     def __call__(self, instructions, context):
-        message = {"role": "user", "content": json.dumps(context, ensure_ascii=False, allow_nan=False)}
+        turns = messages(context)
         if self.backend == "plan":
             body = {
                 "model": self.name,
                 "store": False,
                 "stream": True,
                 "instructions": instructions,
-                "input": [message],
+                "input": turns,
             }
+            if self.effort:
+                body["reasoning"] = {"effort": self.effort}
             with request(API + "/responses", token=plan_token(), body=body) as res:
                 return json.loads(streamed(res))
         payload = {
             "model": self.name,
             "store": False,
-            "messages": [{"role": "developer", "content": instructions}, message],
+            "messages": [{"role": "developer", "content": instructions}, *turns],
             "response_format": {"type": "json_object"},
         }
+        if self.effort:
+            payload["reasoning_effort"] = self.effort
         result = fetch(API + "/chat/completions", token=api_key(), body=payload)
         return json.loads(result["choices"][0]["message"]["content"])

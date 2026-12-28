@@ -78,3 +78,55 @@ func TestBadInputAndPause(t *testing.T) {
 		t.Fatal("missing pause timeout")
 	}
 }
+
+// A long non-ASCII question may be much larger than the old 65-packet ceiling.
+func TestLongGameMessage(t *testing.T) {
+	local, game := sockets(t)
+	// macOS test hosts can have a 9216-byte UDP send limit.
+	const count = 480
+	piece := strings.Repeat("⚙", 2600)
+	done := make(chan error, 1)
+	go func() {
+		buf := make([]byte, 65535)
+		for i := 1; i <= count; i++ {
+			local.SetReadDeadline(time.Now().Add(4 * time.Second))
+			n, addr, err := local.ReadFromUDP(buf)
+			if err != nil {
+				done <- err
+				return
+			}
+			fields := strings.Fields(string(buf[:n]))
+			if len(fields) < 3 || fields[2] != fmt.Sprint(i) {
+				done <- fmt.Errorf("wrong packet index")
+				return
+			}
+			body := piece
+			if i == 1 {
+				body = `{"ok":true,"data":"` + body
+			}
+			if i == count {
+				body += `"}`
+			}
+			if _, err = local.WriteToUDP([]byte(fmt.Sprintf("FC1 %s %d %d\n%s", fields[1], i, count, body)), addr); err != nil {
+				done <- err
+				return
+			}
+		}
+		done <- nil
+	}()
+	reply, err := callGame(game, []byte("{}"), 2*time.Second)
+	if err != nil || string(reply) != `{"ok":true,"data":"`+strings.Repeat(piece, count)+`"}` {
+		t.Fatal("long reply mismatch", err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestMapTimeout(t *testing.T) {
+	normal := 650 * time.Millisecond
+	if firstReplyTimeout([]byte(`{"cmd":"map_search"}`), normal) != 15*time.Second ||
+		firstReplyTimeout([]byte(`{"cmd":"poll"}`), normal) != normal {
+		t.Fatal("expected longer timeout only for broad scans")
+	}
+}

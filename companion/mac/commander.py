@@ -12,10 +12,11 @@ import sys
 import time
 
 from agent import ROOT, Agent
+from conversation import TooLong
 from pairing import PRIVATE, check_address, generate, package, tls_context
-from provider import HOME, Model, ProviderError, load, login, logout
+from provider import HOME, ContextExceeded, Model, ProviderError, load, login, logout
 
-MAX_REPLY = 3_200_000
+MAX_REPLY = 68_000_000
 
 
 class Unavailable(Exception):
@@ -29,8 +30,29 @@ class Tunnel:
 
     def call(self, cmd, args):
         req = json.dumps(
-            {"cmd": cmd, "args": args, "session": self.session}, separators=(",", ":"), allow_nan=False
+            {"cmd": cmd, "args": args, "session": self.session},
+            separators=(",", ":"),
+            allow_nan=False,
+            ensure_ascii=False,
         ).encode()
+        if len(req) > 48000 and cmd in ("reply", "compact"):
+            key = "message" if cmd == "reply" else "summary"
+            data = args[key]
+            if len(data.encode()) > 10_000_000:
+                raise ValueError("Text too large")
+            # At most six JSON bytes per Unicode character, including control escapes.
+            for index, start in enumerate(range(0, len(data), 7800), 1):
+                result = self.call(
+                    "text_part",
+                    {
+                        "kind": cmd,
+                        "index": index,
+                        "final": start + 7800 >= len(data),
+                        "message": data[start : start + 7800],
+                        "through": args.get("through"),
+                    },
+                )
+            return result
         if len(req) > 48000:
             raise ValueError("Request too large")
         self.stream.write(req + b"\n")
@@ -52,7 +74,7 @@ class Tunnel:
 
 def chat(text):
     # Prevent rich-text links and never split a UTF-8 character.
-    return text.replace("[", "(").replace("]", ")").encode()[:980].decode(errors="ignore")
+    return text.replace("[", "(").replace("]", ")")
 
 
 def run_client(tunnel, model, proactive, automatic=False, stop=None):
@@ -68,12 +90,19 @@ def run_client(tunnel, model, proactive, automatic=False, stop=None):
                 tunnel.session = session
                 print("Single-player game linked.", flush=True)
             if poll.get("event"):
+                record = True
                 try:
                     if automatic and agent.model is None and load(HOME / "account.json").get("refresh_token"):
                         agent.model = Model("plan")
                     reply = agent.turn(poll["event"], poll.get("context", {}), tunnel.call)
                 except Unavailable:
                     raise
+                except TooLong as err:
+                    record = False
+                    reply = str(err)
+                except ContextExceeded:
+                    record = False
+                    reply = "The model rejected this context size. Please split this message."
                 except (
                     ProviderError,
                     http.client.HTTPException,
@@ -88,7 +117,9 @@ def run_client(tunnel, model, proactive, automatic=False, stop=None):
                     print("Request failed", type(err).__name__, flush=True)
                     reply = "Could not complete the request. Check the Mac connection, model sign-in and arguments. Try /fai-ask help."
                 if reply:
-                    tunnel.call("reply", {"message": chat(reply)})
+                    if not poll.get("context", {}).get("long_chat") and len(reply.encode()) > 2000:
+                        reply = "Update your Windows mod and relay to 0.5.0 for long answers."
+                    tunnel.call("reply", {"message": chat(reply), "record": record})
             time.sleep(0.75)
         except Unavailable:
             time.sleep(1)
@@ -118,7 +149,7 @@ def serve(directory, backend, name, proactive):
                 try:
                     raw.settimeout(6)
                     with ctx.wrap_socket(raw, server_side=True) as tls:
-                        tls.settimeout(20)
+                        tls.settimeout(150)
                         with tls.makefile("rwb") as stream:
                             print("Authenticated Windows relay.", flush=True)
                             run_client(Tunnel(stream), model, proactive, automatic, stop)

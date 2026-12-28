@@ -299,6 +299,12 @@ local function test_lines(s, c, phase)
   elseif phase == "restored_furnace" then
     verify_line(s, "iron-plate")
     assert(storage.target.products_finished >= 2)
+    local furnaces = World.tools.map_search(desktop, { name = "stone-furnace", x = 137, y = 130, radius = 2 })
+    assert(furnaces.total == 1 and furnaces.rows[1].products_finished >= 2)
+    local grid = World.tools.statistics(desktop, { group = "electricity" })
+    assert(grid.total > 0 and grid.rows[1].production_w >= 0)
+    local flows = World.tools.statistics(desktop, { group = "items", items = { "iron-plate" } })
+    assert(flows.rows[1].input_total > 0 and flows.rows[1].input_per_min > 0)
     assert(
       storage.stages.manufacturing and storage.stages.building and storage.stages.robots,
       api.table_to_json(storage.stages)

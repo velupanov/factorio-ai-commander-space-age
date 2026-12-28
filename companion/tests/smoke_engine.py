@@ -82,7 +82,7 @@ with tempfile.TemporaryDirectory(dir=root / "dist") as temp:
         raise SystemExit((run.stdout + run.stderr)[-1800:])
     if "--base-only" in sys.argv:
         assert "Loading mod space-age" not in run.stdout
-    print("COMMANDER_SMOKE_OK")
+    print("COMMANDER_SMOKE_OK LONG_CHAT_OK MAP_SEARCH_OK")
     run = subprocess.run(
         [
             *run.args[:-2],
@@ -107,5 +107,5 @@ with tempfile.TemporaryDirectory(dir=root / "dist") as temp:
             )[-2500:]
         )
     print(
-        "TEAMMATE_LINE_OK CONNECTED_LINE_OK AUTONOMOUS_WORK_OK ROBOT_PRODUCTION_OK LIVE_PROGRESS_OK FURNACE_REPAIR_OK"
+        "DIALOG_RELOAD_OK MAP_STATS_OK TEAMMATE_LINE_OK CONNECTED_LINE_OK AUTONOMOUS_WORK_OK ROBOT_PRODUCTION_OK LIVE_PROGRESS_OK FURNACE_REPAIR_OK"
     )

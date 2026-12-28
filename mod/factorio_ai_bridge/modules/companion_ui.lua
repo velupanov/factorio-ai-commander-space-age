@@ -28,7 +28,8 @@ local function append(pane, row)
   local label = wrap(pane, nil, pane.tags.text_width)
   label.caption = row.message
 end
-local function draw(p)
+local PAGE = 10
+local function draw(p, ending)
   local w = window(p)
   if not w then
     return
@@ -42,24 +43,40 @@ local function draw(p)
       message = "Chat in your language. Try “optimize”, “follow me” or “build a gear line”. Review each job before approving.",
     })
   end
-  for _, row in ipairs(lines) do
-    append(pane, row)
+  ending = math.min(#lines, math.max(PAGE, ending or #lines))
+  local start = math.max(1, ending - PAGE + 1)
+  for i = start, ending do
+    append(pane, lines[i])
   end
-  pane.scroll_to_bottom()
+  w.navigation.fai_chat_older.enabled = start > 1
+  w.navigation.fai_chat_newer.enabled = ending < #lines
+  w.navigation.tags = { ending = ending }
+  if ending == #lines then
+    pane.scroll_to_bottom()
+  else
+    pane.scroll_to_top()
+  end
 end
 function UI.say(p, text, from)
   from = from or "Engineer"
   local rows = history(p)
   -- Treat both player and model input as plain text in the GUI.
   text = text:gsub("%[", "("):gsub("%]", ")")
-  rows[#rows + 1] = { from = from, message = text }
-  if #rows > 80 then
-    table.remove(rows, 1)
+  -- Keep the number of live GUI elements bounded, including for pasted multiline data.
+  local first = #rows + 1
+  local start = 1
+  while start <= #text do
+    local stop = math.min(start + 1500, #text + 1)
+    while stop <= #text and text:byte(stop) >= 128 and text:byte(stop) < 192 do
+      stop = stop - 1
+    end
+    rows[#rows + 1] = { from = start == 1 and from or from .. " (continued)", message = text:sub(start, stop - 1) }
+    start = stop
   end
   if window(p) then
-    draw(p)
+    draw(p, from ~= "You" and first + PAGE - 1 or nil)
   elseif from ~= "You" then
-    p.print("[Engineer] " .. text)
+    p.print("[Engineer] " .. (#text <= 1500 and text or "Long reply received. Open Engineer to read it."))
   end
 end
 function UI.clear(p)
@@ -68,15 +85,21 @@ function UI.clear(p)
   local w = window(p)
   if w then
     w.compose.fai_chat_input.text = ""
+    if w.fai_chat_long then
+      w.fai_chat_long.text = ""
+    end
   end
   draw(p)
+end
+local function input(w)
+  return w.fai_chat_long.visible and w.fai_chat_long or w.compose.fai_chat_input
 end
 function UI.draft(p, text)
   local w = window(p)
   if not w then
     return
   end
-  local box = w.compose.fai_chat_input
+  local box = input(w)
   box.text = box.text == "" and text or box.text .. " " .. text
   box.focus()
 end
@@ -137,15 +160,19 @@ function UI.refresh(p, state)
   if not w then
     return
   end
-  -- A window serialized in an older save lacks the activity card.
-  if not w.activity then
+  -- Recreate older serialized windows and preserve an unsent draft.
+  if not w.activity or not w.navigation then
     UI.open(p)
     w = window(p)
   end
   w.status.caption = state.status
   show_activity(w, state.work)
   local screen = math.floor(p.display_resolution.height / p.display_scale)
-  local space = screen - 300 - (state.work and 140 or 0) - (state.pending and 65 or 0)
+  local space = screen
+    - 300
+    - (w.fai_chat_long.visible and 94 or 0)
+    - (state.work and 140 or 0)
+    - (state.pending and 65 or 0)
   w.messages.style.height = math.max(76, math.min(330, space))
   w.actions.visible = state.pending ~= nil
   w.review.visible = state.pending ~= nil
@@ -164,7 +191,7 @@ function UI.open(p)
   end
   local w = window(p)
   local draft
-  if w and not w.activity then
+  if w and (not w.activity or not w.navigation) then
     draft = w.compose.fai_chat_input.text
     w.destroy()
     w = nil
@@ -174,13 +201,15 @@ function UI.open(p)
     local height = math.max(105, math.min(370, math.floor(p.display_resolution.height / p.display_scale) - 370))
     w = p.gui.screen.add({ type = "frame", name = root, direction = "vertical" })
     w.style.width = width
-    local title = w.add({ type = "flow", direction = "horizontal" })
+    local title = w.add({ type = "flow", name = "navigation", direction = "horizontal" })
     title.drag_target = w
     title.add({ type = "label", caption = "Engineer", style = "frame_title" }).ignored_by_interaction = true
     local grip = title.add({ type = "empty-widget", style = "draggable_space_header" })
     grip.style.horizontally_stretchable = true
     grip.style.height = 24
     grip.drag_target = w
+    button(title, "older", "Older", "Previous messages")
+    button(title, "newer", "Newer", "Next messages")
     button(title, "close", "Close", "Keep working in the background")
     w.add({ type = "label", name = "status", caption = "Ready" }).style.font_color = { 0.65, 0.85, 0.65 }
     activity(w, width)
@@ -198,11 +227,17 @@ function UI.open(p)
     local actions = w.add({ type = "flow", name = "actions" })
     button(actions, "approve", "Approve", "Run the displayed order once", "confirm_button")
     button(actions, "cancel", "Cancel", "Discard this proposal")
+    local long = w.add({ type = "text-box", name = "fai_chat_long", text = "" })
+    long.word_wrap = true
+    long.style.horizontally_stretchable = true
+    long.style.height = 86
+    long.visible = false
     local compose = w.add({ type = "flow", name = "compose", direction = "horizontal" })
     local box =
       compose.add({ type = "textfield", name = "fai_chat_input", text = "", lose_focus_on_confirm = false })
     box.style.horizontally_stretchable = true
     box.style.minimal_width = 120
+    button(compose, "expand", "+", "Toggle multiline editor. Press Send for a long message.")
     button(compose, "send", "Send", "Send the message or press Enter", "confirm_button")
     button(compose, "mic", "Dictate", "Listen once on Windows. Review the draft, then press Send.")
     local options = w.add({ type = "flow", name = "options", direction = "horizontal" })
@@ -224,7 +259,7 @@ function UI.open(p)
     end
     draw(p)
   end
-  w.compose.fai_chat_input.focus()
+  input(w).focus()
 end
 
 function UI.handle(p, e, action)
@@ -243,13 +278,24 @@ function UI.handle(p, e, action)
     else
       UI.open(p)
     end
+  elseif w and (id == "older" or id == "newer") then
+    draw(p, w.navigation.tags.ending + (id == "older" and -PAGE or PAGE))
+  elseif w and id == "expand" then
+    local old = input(w)
+    w.fai_chat_long.visible = not w.fai_chat_long.visible
+    w.compose.fai_chat_input.visible = not w.fai_chat_long.visible
+    w.compose.fai_chat_expand.caption = w.fai_chat_long.visible and "-" or "+"
+    local box = input(w)
+    box.text = old.text
+    old.text = ""
+    box.focus()
   elseif w and (id == "send" or (id == "input" and e.name == defines.events.on_gui_confirmed)) then
-    local box = w.compose.fai_chat_input
+    local box = input(w)
     if action("send", box.text) then
       box.text = ""
     end
     box.focus()
-  elseif w and id ~= "input" then
+  elseif w and id ~= "input" and id ~= "long" then
     action(id)
   end
 end

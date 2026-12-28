@@ -256,7 +256,7 @@ class TeammateTests(unittest.TestCase):
             "Se necesitan dos placas.",
         )
         self.assertFalse(agent.context(WORLD)["teammate"]["connected_lines"])
-        self.assertEqual(commander.chat("я" * 500), "я" * 490)
+        self.assertEqual(commander.chat("я" * 500), "я" * 500)
         self.assertEqual(commander.chat("Привет [gps=1,2]"), "Привет (gps=1,2)")
 
     def test_russian_local_shortcuts(self):
