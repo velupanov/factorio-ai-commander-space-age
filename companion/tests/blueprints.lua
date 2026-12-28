@@ -1,9 +1,9 @@
 local function test_blueprints(s, c, phase, call)
   local t = storage.stock_test
-  local function request(op, x, y)
+  local function request(op, x, y, draft)
     action(desktop, "send", "blueprint " .. op)
     assert(call("poll").event.question)
-    local r = call("propose", { action = "blueprint", op = op, x = x, y = y })
+    local r = call("propose", { action = "blueprint", op = op, x = x, y = y, draft = draft })
     call("reply", { message = "Blueprint test" })
     return r
   end
@@ -19,6 +19,97 @@ local function test_blueprints(s, c, phase, call)
     )
   end
   if phase == "stock_bp" then
+    local bp = t.stack[1]
+    desktop.force.recipes["steel-chest"].enabled = true
+    local source = bp.export_stack()
+    local info = call("blueprint_inspect", {})
+    assert(info.total == 2 and #info.rows == 2 and not info.label, api.table_to_json(info))
+    local id = info.rows[1].name == "iron-chest" and info.rows[1].id or info.rows[2].id
+    assert(call("blueprint_preview", { edits = { { id = id, replace = "roboport" } } }).error == "draft_edit")
+    local a = call("blueprint_preview", {
+      x = 180,
+      y = 140,
+      edits = {
+        { id = id, replace = "steel-chest", dx = -1 },
+        { add = "transport-belt", x = 0.5, y = -1.5, direction = 4 },
+      },
+    })
+    assert(a.draft and a.total == 3 and a.need["steel-chest"] == 1 and a.changed == 2, api.table_to_json(a))
+    local b = call("blueprint_preview", { draft = a.draft, edits = { { id = id, replace = "iron-chest" } } })
+    assert(b.draft and b.draft ~= a.draft and b.need["iron-chest"] == 1, api.table_to_json(b))
+    assert(bp.export_stack() == source)
+    local mark = request("mark", nil, nil, a.draft)
+    assert(mark.marked == 3 and mark.x == 180, api.table_to_json(mark))
+    local made = {}
+    for _, g in pairs(s.find_entities_filtered({ position = { 180, 140 }, radius = 6, type = "entity-ghost" })) do
+      made[g.ghost_name] = true
+      g.destroy()
+    end
+    assert(made["steel-chest"] and made["transport-belt"] and made["wooden-chest"])
+    assert(bp.export_stack() == source)
+    local moved = call("blueprint_preview", { x = 207, y = 128, relocate = true })
+    assert(moved.draft and moved.tried > 1, api.table_to_json(moved))
+    bp.label = "changed"
+    assert(request("mark", nil, nil, b.draft).error == "draft_changed")
+    desktop.force.recipes["fast-transport-belt"].enabled = true
+    desktop.force.recipes["assembling-machine-2"].enabled = true
+    bp.set_blueprint_entities({
+      {
+        entity_number = 1,
+        name = "assembling-machine-1",
+        position = { x = -1.5, y = 0.5 },
+        recipe = "iron-gear-wheel",
+        tags = { private = "local" },
+      },
+      { entity_number = 2, name = "transport-belt", position = { x = 1.5, y = 0.5 }, direction = 4 },
+    })
+    local upgraded = call(
+      "blueprint_preview",
+      { profile = "upgrade", x = 180, y = 140, edits = { { id = 1, recipe = "copper-cable" } } }
+    )
+    assert(
+      upgraded.changed == 2 and not upgraded.need["transport-belt"] and not upgraded.need["assembling-machine-1"],
+      api.table_to_json(upgraded)
+    )
+    assert(not api.table_to_json(upgraded):find("private"))
+    assert(upgraded.saved["transport-belt"] == 1 and upgraded.open_belts == 1)
+    local stripped = call("blueprint_preview", { draft = upgraded.draft, edits = { { id = 2, omit = true } } })
+    assert(stripped.draft and stripped.total == 1 and stripped.open_belts == 0, api.table_to_json(stripped))
+    local connected = call("blueprint_preview", {
+      draft = stripped.draft,
+      edits = {
+        { add = "inserter", x = 0.5, y = 0.5, direction = 4 },
+        {
+          add = "iron-chest",
+          x = 1.5,
+          y = 0.5,
+        },
+      },
+    })
+    assert(
+      connected.draft
+        and connected.open_arms == 0
+        and connected.rows[2].drop == 1
+        and connected.rows[2].pickup == 3,
+      api.table_to_json(connected)
+    )
+    local budget = call("blueprint_preview", { profile = "economy", draft = upgraded.draft })
+    assert(
+      budget.need and budget.need["transport-belt"] and budget.need["assembling-machine-1"],
+      api.table_to_json(budget)
+    )
+    assert(request("mark", nil, nil, upgraded.draft).marked == 2)
+    local recipe
+    for _, g in pairs(s.find_entities_filtered({ position = { 180, 140 }, radius = 6, type = "entity-ghost" })) do
+      if g.ghost_type == "assembling-machine" then
+        recipe = g.get_recipe().name
+        assert(g.tags.private == "local")
+      end
+      g.destroy()
+    end
+    assert(recipe == "copper-cable")
+    assert(bp.import_stack(source) == 0)
+    log("BLUEPRINT_REVISION_OK")
     local r = request("build", 207, 128)
     assert(r.error == "conflict" and t.first.valid and not t.first.to_be_deconstructed(), api.table_to_json(r))
     local m = request("mark", 165, 126)

@@ -1,5 +1,7 @@
 //! 机器人指令网规划：指令平台链、凸形蜂窝指令网（防跨海飞死）与集群自动补机馈送器。
 
+pub mod companion;
+
 use crate::core::utils::{py_round, py_round0, Error, Json, Map, Result};
 use crate::geometry::templates::base::{check_power, make, Entity, Layout, Tile, E, N, S, W};
 use crate::geometry::templates::platform::{ROBOPORT, ROBOPORT_LINK, ROBOPORT_RANGE};

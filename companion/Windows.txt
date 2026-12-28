@@ -10,7 +10,7 @@ key for your connection to the Mac. They do not contain a model API key.
    Keep the Mac awake with Commander running. The destination is in pair\mac.txt
    (TCP 28443 by default). Tailscale is optional for a separate VPN pairing.
 3. Press Win+R, enter %APPDATA%\Factorio\mods and copy just the inner
-   factorio_ai_bridge_0.9.0.zip there. Leave that zip compressed. For portable
+   factorio_ai_bridge_0.10.0.zip there. Leave that zip compressed. For portable
    Factorio use its own mods folder. Disable other copies of AI Bridge.
 4. In Steam, open Factorio > Properties > General > Launch Options. Add
    --enable-lua-udp 27200
@@ -211,8 +211,42 @@ Tasks and stock
    still limit access. Matching powered assemblers come before handcrafting.
    Disable auto-supply or auto-crafting in settings to restrict this.
 
+Robot logistics
+   robots status                  Counts, charging queues and repair stock
+   robots cover                   Connect the factory on this surface
+   robots cover 120 80 50         Cover an area around X Y with radius 50
+   robots extend iron-ore         Reach a charted deposit
+   robots extend 420 150          Reach X Y from an active network
+   robots optimize                Add chargers, fix power and fill gaps
+   robots fleet 25 50             Maintain 25 construction and 50 logistics
+   robots load 5 10               Insert additional robots at a live port
+   robots request iron-plate 50 120 80   New or existing requester at X Y
+   robots defend                  Supply gun turrets and stock repair packs
+
+   The engineer uses actual materials, researched machines and live power.
+   Research the logistic system to automate component delivery. Supply
+   the network with electric engines, batteries, steel and both circuit
+   types. Before requester research the engineer can fetch ready frames
+   and circuits between jobs with auto-supply on. Stop cancels deliveries.
+   Repeat the fleet request to resume them.
+   The perimeter needs an ongoing supply of repair packs and ammunition.
+   Repeat fleet to review new limits on an existing engineer-built line.
+   Large maps follow occupied sites. Use radius 300 or less for sectors. Check
+   the highlighted changes before approving any edits to existing gear.
+
 Blueprints
    Hold a configured blueprint or select a page in a book. Try these commands.
+   blueprint inspect           Check the current design and its materials
+   blueprint fit               Look for a clear site without stamping
+   blueprint upgrade           Preview higher tiers that are researched
+   blueprint economy           Preview a less expensive variant
+   blueprint mark draft 2      Stamp variant 2 as ghosts
+   blueprint build draft       Build the most recent variant
+   With the model you can ask for specific edits, a different layout or
+   a comparison. Ask for a draft if you want to review it before building.
+   Keep the same original selected. The six most recent drafts last up
+   to ten game minutes. Relinking, clearing chat or reloading drops them.
+   The original is unchanged. Avoid absolute grid snapping for edits.
    blueprint mark 140 30       Place just the ghosts on clear charted land
    blueprint build             Place nearby and build together
    blueprint build 140 30 slot 4   Use the fourth backpack slot

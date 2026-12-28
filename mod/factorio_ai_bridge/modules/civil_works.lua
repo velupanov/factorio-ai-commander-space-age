@@ -457,4 +457,5 @@ function C.step(p, c, o, say)
   end
   w.index = w.index + 1
 end
+C.place = place
 return C

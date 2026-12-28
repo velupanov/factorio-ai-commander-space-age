@@ -8,6 +8,7 @@ local Change = require("modules.redesign_work")
 local Blueprints = require("modules.blueprints")
 local Recovery = require("modules.recovery")
 local Civil = require("modules.civil_works")
+local Robots = require("modules.robot_work")
 local Portable = require("modules.portable")
 local Beacons = require("modules.beacons")
 local Queue = require("modules.work_queue")
@@ -308,6 +309,9 @@ local function prepare_here(h, player, a, site, refit)
   local res = {}
   if act == "fortify" or act == "freight" or act == "rail" or act == "schedule" then
     return Civil.prepare(p, c, o, a)
+  end
+  if act == "network" then
+    return Robots.prepare(p, c, o, a)
   end
   if act == "beacon" then
     return Beacons.prepare(p, c, o, a)
@@ -707,6 +711,9 @@ end
 
 -- Pin the actual entity. A replacement at the same coordinates is a new job.
 local function current(p, o)
+  if o.robot then
+    return Robots.current(p, o)
+  end
   if o.beacons then
     return Beacons.current(p, o)
   end
@@ -1291,6 +1298,13 @@ local function advance(h, p, s, a, c, say)
     end
     return
   end
+  if o.robot and o.robot.started then
+    local report = Robots.step(p, c, o, say)
+    if report then
+      return finish(a, s, report, say)
+    end
+    return
+  end
   if o.works and o.works.started then
     local report = Civil.step(p, c, o, say)
     if report then
@@ -1381,6 +1395,9 @@ local function advance(h, p, s, a, c, say)
       return pickup(o, live_item, plan.producing[live_item], c, false, machine)
     end
     if next(plan.missing) then
+      if o.robot and o.robot.feed then
+        return finish(a, s, "Robot components unavailable. I will check stock later.", say)
+      end
       local need = msg(plan.missing)
       if o.notice ~= need then
         say(
@@ -1475,6 +1492,13 @@ local function advance(h, p, s, a, c, say)
   end
   if o.gift then
     local report = gift(p, c, o, say)
+    if report then
+      return finish(a, s, report, say)
+    end
+    return
+  end
+  if o.robot then
+    local report = Robots.step(p, c, o, say)
     if report then
       return finish(a, s, report, say)
     end
@@ -1577,6 +1601,7 @@ local function advance(h, p, s, a, c, say)
 end
 
 local function run(h, p, say)
+  Robots.sample(p)
   local s, c = state(), live()
   local a = storage.agents.main
   if a and a.meet_failed then
@@ -1601,6 +1626,20 @@ local function run(h, p, say)
       interrupt_follow(a)
     end
     entry = Queue.schedule(p, s, idle(a) and not a.mate_error and c.crafting_queue_size == 0, project, say)
+    if
+      not entry
+      and not project
+      and not s.order
+      and not s.returning
+      and not a.mate_error
+      and c.crafting_queue_size == 0
+      and (idle(a) or (t and t.mate_follow and not t.rendezvous))
+    then
+      local stock = Robots.restock(p, c, s)
+      if stock then
+        entry = { order = stock }
+      end
+    end
   elseif project then
     entry = { order = project }
   end
@@ -1757,6 +1796,7 @@ function M.snapshot()
     multitask = true,
     train_travel = true,
     infrastructure = true,
+    robonet = true,
     delivery = true,
     portable = true,
     beacon_modules = true,

@@ -10,6 +10,7 @@ from pathlib import Path
 here = Path(__file__).resolve().parent
 root = here.parents[1]
 sys.path.insert(0, str(root / "companion/mac"))
+import robonet
 from agent import solver
 
 source = root / "mod/factorio_ai_bridge"
@@ -37,11 +38,12 @@ with tempfile.TemporaryDirectory(dir=root / "dist") as temp:
             "p.force.is_chunk_charted(p.surface, { i, j })", "(i >= 3 and i <= 7 and j >= 3 and j <= 4)"
         )
     )
+    robot_only = "--robots-only" in sys.argv
     workshop_only = "--workshop-only" in sys.argv
     freight_only = "--freight-only" in sys.argv
     # The rail, terrain, power, train and blueprint mechanics are all native.
     # A headless benchmark has no live player chart or radar coverage.
-    for module in ("freight", "civil_works", "fortification", "portable"):
+    for module in ("freight", "civil_works", "fortification", "portable", "robot_sites", "robot_survey"):
         target = mod / f"modules/{module}.lua"
         source_text = target.read_text()
         for test in ("is_chunk_charted", "is_chunk_visible"):
@@ -66,6 +68,8 @@ with tempfile.TemporaryDirectory(dir=root / "dist") as temp:
         first = 'if phase=="craft" then freight_start(s,c) return end'
     if workshop_only:
         first = 'if phase=="craft" then workshop_start(s,c) return end'
+    if robot_only:
+        first = 'if phase=="craft" then robot_start(s,c) return end'
     redesign = (here / "redesign.lua").read_text()
     if redesign_only:
         redesign = redesign.replace('"begin_stock"', '"done"')
@@ -76,6 +80,7 @@ with tempfile.TemporaryDirectory(dir=root / "dist") as temp:
     harness = (
         (here / "engine.lua")
         .read_text()
+        .replace("-- INSERT_ROBOTS", (here / "robots.lua").read_text() if robot_only else "")
         .replace("-- INSERT_WORKSHOP", (here / "workshop.lua").read_text())
         .replace("-- INSERT_FREIGHT", (here / "freight.lua").read_text())
         .replace("-- INSERT_RAIL", (here / "rail.lua").read_text())
@@ -91,7 +96,7 @@ with tempfile.TemporaryDirectory(dir=root / "dist") as temp:
     for kind in ("iron-plate", "steam"):
         specs = solver("plan_block", {"kind": kind, "count": 4, "layout": True})["entities"]
         harness = harness.replace("@@" + kind + "@@", json.dumps(specs))
-    sp.write_text(harness)
+    sp.write_text(harness.replace("@@ROBOT_PLANS@@", "[]"))
     # Give the real follow pathfinder a moving test player on the headless map.
     controller = mod / "modules/agent_controller.lua"
     controller.write_text(
@@ -151,13 +156,43 @@ with tempfile.TemporaryDirectory(dir=root / "dist") as temp:
     if "--base-only" in sys.argv:
         assert "Loading mod space-age" not in run.stdout
     print("COMMANDER_SMOKE_OK LONG_CHAT_OK MAP_SEARCH_OK ROUTINE_START_OK CLEARANCE_REVIEW_OK")
+    if robot_only:
+        survey = subprocess.run(
+            [
+                *run.args[:-4],
+                "--benchmark",
+                "/fixture/test.zip",
+                "--benchmark-ticks",
+                "1800",
+                "--benchmark-runs",
+                "1",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=140,
+            check=False,
+        )
+        if survey.returncode or "SURVEYS_OK" not in survey.stdout:
+            raise SystemExit((survey.stdout + survey.stderr)[-1450:])
+        plans = []
+        for i in range(1, 7):
+            token = f"GEOMETRY{i}="
+            data = json.loads(
+                "".join(line.split(token)[1] for line in survey.stdout.splitlines() if token in line)
+            )
+            plan = robonet.solve(data)
+            print("Robot plan", i, len(plan), flush=True)
+            plans.append(plan)
+        sp.write_text(harness.replace("@@ROBOT_PLANS@@", json.dumps(plans)))
     run = subprocess.run(
         [
             *run.args[:-4],
             "--benchmark",
             "/fixture/test.zip",
             "--benchmark-ticks",
-            "34000"
+            "56000"
+            if robot_only
+            else "34000"
             if workshop_only
             else "23500"
             if freight_only
@@ -175,7 +210,7 @@ with tempfile.TemporaryDirectory(dir=root / "dist") as temp:
         ],
         capture_output=True,
         text=True,
-        timeout=270,
+        timeout=480 if robot_only else 270,
         check=False,
     )
     checks = ["FIELD_APPROVAL_OK", "DISTANT_REPAIR_OK", "WALKED_HOME_OK"]
@@ -204,6 +239,7 @@ with tempfile.TemporaryDirectory(dir=root / "dist") as temp:
             "REMOTE_OUTPUT_OK",
             "BATCH_PICKUP_OK",
             "BLUEPRINT_MARK_OK",
+            "BLUEPRINT_REVISION_OK",
             "BLUEPRINT_SHARED_OK",
             "MANUAL_GHOST_OK",
             "PARALLEL_QUEUE_OK",
@@ -237,6 +273,20 @@ with tempfile.TemporaryDirectory(dir=root / "dist") as temp:
             "PARTIAL_17_OK",
             "REPAIR_PACK_100_OK",
         ]
+    if robot_only:
+        checks = [
+            "REQUEST_REVIEW_OK",
+            "PORT_LOAD_OK",
+            "ORE_CHAIN_OK",
+            "GRID_COVERAGE_OK",
+            "AUTOMATIC_DEFENSE_SUPPLY_OK",
+            "FLEET_REPLENISHED_OK",
+            "FLEET_RECONFIGURED_OK",
+            "PORT_REPOWERED_OK",
+            "CHARGER_QUEUE_OK",
+            "EARLY_ROBOT_DELIVERY_OK",
+            "RESUMED_DELIVERY_OK",
+        ]
     checks.extend(("SAVED_QUEUE_OK", "GHOST_RELOAD_OK"))
     if run.returncode or not all(check in run.stdout for check in checks):
         raise SystemExit(
@@ -247,7 +297,7 @@ with tempfile.TemporaryDirectory(dir=root / "dist") as temp:
             )[-2500:]
         )
     print(" ".join(checks))
-    if workshop_only or freight_only or rail_only or field_only or redesign_only or stock_only:
+    if robot_only or workshop_only or freight_only or rail_only or field_only or redesign_only or stock_only:
         sys.exit(0)
     print(
         "DIALOG_RELOAD_OK MAP_STATS_OK TEAMMATE_LINE_OK CONNECTED_LINE_OK AUTONOMOUS_WORK_OK ROBOT_PRODUCTION_OK LIVE_PROGRESS_OK FURNACE_REPAIR_OK"

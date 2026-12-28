@@ -14,7 +14,7 @@ end
 
 function P.show(p, o)
   P.clear()
-  if not o.beacons and not o.works and not o.line and not o.refit then
+  if not o.robot and not o.beacons and not o.works and not o.line and not o.refit then
     return
   end
   local list = {}
@@ -46,6 +46,35 @@ function P.show(p, o)
       use_rich_text = false,
       text = text,
     })
+  end
+  if o.robot then
+    local w = o.robot
+    for _, row in ipairs(w.rows) do
+      box(
+        row.position.x,
+        row.position.y,
+        prototypes.entity[row.name].tile_width / 2,
+        row.name == "roboport" and machine or belt
+      )
+      if row.gun and row.gun.valid then
+        label(row.gun.position, "Feed ammunition", power)
+      end
+    end
+    if w.edit then
+      label(w.edit.pos, "Set " .. w.edit.count .. " " .. w.edit.item, power)
+    end
+    if w.tune then
+      label(w.tune.pos, "Update robot limits", power)
+    end
+    if w.load then
+      label(w.load.pos, "Insert robots", power)
+    end
+    for _, e in ipairs(w.repower or {}) do
+      if e.valid then
+        label(e.position, "Connect power", power)
+      end
+    end
+    return
   end
   if o.beacons then
     for _, row in ipairs(o.beacons) do

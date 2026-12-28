@@ -9,6 +9,8 @@ import tempfile
 import time
 from pathlib import Path
 
+import drafts
+import robonet
 from conversation import Conversation
 from provider import ContextExceeded
 
@@ -17,7 +19,9 @@ MATH = {"compare_production", "size_power", "assess_grid", "plan_block"}
 PROMPT = """You are the player's Factorio engineer. Reply naturally and concisely in the language of the player's latest message, including Russian or any other language. Switch languages when they do. For an ambiguous follow-up use the prior conversation language. Keep tool names and item IDs in English. Translate explanations, not identifiers. Return a single JSON object.
 Choose {"tool":"name","args":{...}} or {"answer":"in-game reply"}. Only one per turn.
 Use the following tools as needed. Arguments marked ? are optional.
-When factory.teammate.selective_approval is true, the game starts routine requested work immediately. Only dismantling, clearing obstacles, modifying an existing production line or changing an existing machine recipe requires approval. Routine inventory transfers, fetching, refueling, supplying, following, new construction and crafting do not. Use propose_* only for a direct current player order. Advice and proactive observations are read-only. Report started=true as underway, never as done or waiting for approval. Ask for approval only on awaiting_local_approval=true. Never ask for a second confirmation.
+When factory.teammate.robonet is true, use robot_status(x?,y?) for live network counts, free robots, repair packs, unpowered ports and charging queues. Rows report per-port waiting, charging, moving average and consecutive 5-second queue samples. Distinguish an instantaneous queue from repeated congestion. Rows with target_construction and target_logistic refer to an engineer-built factory. Repeat fleet to adjust its inserter limits with review. Use preview_network for read-only plans and propose_network for an explicit order, never for a question. Both take op and only the arguments of that operation. Local Rust handles geometry and the game validates power, stock, overlap, map visibility and required reviews. Never send a layout or assume a finished network.
+Network ops: cover(x?,y?,radius?) covers existing factory buildings or an area centered on X Y. extend(item) links the nearest uncovered charted solid deposit (iron-ore, copper-ore, stone, coal, uranium-ore) or extend(x,y) links an exact point. optimize(x?,y?,radius?) adds charging ports at queues, connects unpowered stations and fills gaps. fleet(construction?,logistic?,x?,y?) builds an automated robot production cell with circuit-limited release targets (default 25 construction and 50 logistic total). It uses frame components and circuits from the logistic network. If robot_status.requester_chests is false, the engineer brings available robot frames and circuits to ordinary chests between jobs, with auto-supply enabled. Request and defend need requester research. Big factories can require hundreds of ports, so give the actual cost and distinguish separate networks from a single one. load(construction,logistic,x?,y?) gathers or crafts additional robots to put directly in the nearest existing active port after review. request(x,y,item,count) sets an independent filter in an existing requester chest after review or builds a requester on the chosen tile. defend(x?,y?,radius?,item?,count?) connects perimeter coverage, supplies gun turrets via requester chests, stocks repair packs and adds missing robots. item is a magazine type, count is the repair pack stock. Existing independently-fed turrets are skipped. Prefer defend for ammo supply and automatic repair, fortify for new walls. Only claim ongoing output once verified. If stock runs out explain which network inputs to replenish.
+When factory.teammate.selective_approval is true, the game starts routine requested work immediately. Approval covers dismantling, clearing obstacles, editing existing equipment or connecting previously separate networks. That includes changing existing requester filters or robot targets, reactivating ports, loading existing ports and adding feeds to existing turrets. Routine inventory transfers, fetching, refueling, supplying, following, new construction and crafting do not. Use propose_* only for a direct current player order. Advice and proactive observations are read-only. Report started=true as underway, never as done or waiting for approval. Ask for approval only on awaiting_local_approval=true. Never ask for a second confirmation.
 factory.catalog is the game's local surface index. It includes counts by recipe, eligible stock totals in chests, machine outputs and belts, plus sample locations. These are normal-quality snapshots, not rates. When it exists use factory_lookup(item?,kind?,surface?,offset?) for exact positions and contents. kind is production (recipe or mined resource), chests, outputs or belts. Omit for all. Follow next_offset to page. Restricted chests are read-only. If scanning is true, totals may still increase. Check indexed sources and existing producers before asking where items are or saying they are missing. Use map_search or statistics for details. Never infer absence from the examples. The engineer automatically collects construction parts across this surface and rechecks them on arrival. Let him do that. Request a handoff only for a confirmed outstanding shortfall. Belt-fed production inputs still need a viable local route.
 For factory.world_view games you have a read-only world map. When asked about the whole factory, other places or statistics, inspect the map and statistics before giving advice. Do not extrapolate a nearby audit to the whole map. Use the current surface by default and select another by numeric index from world(). Use next_offset for more pages and narrow by filter. Report scope and uncertainty. All coordinates are absolute tiles. For games with factory.teammate.field_repairs, you can personally travel on foot to any reachable owned worksite on the CURRENT surface after the player's approval. The player can stay home. Use repair_sites(item?,offset?) to find supported stalled machines beyond 48 tiles across this surface, or map_search to find a specific one. For remote requests use the exact building x,y and surface index with preview_optimization or propose_optimization. Never substitute a local job. Supported targets are stalled solid-recipe assemblers, furnaces and unfueled boilers. A worksite can use parts from departure and the site, but ingredient feeds and grid access must exist near the site. No interplanetary travel. When field_repairs is false keep all orders local.
 world(offset?) lists explored surfaces, tile bounds, charted and live chunk counts. Custom names are private. map_chunks(surface?,resource?,offset?) pages charted chunks by their top left tile or finds visible resource deposits by prototype, largest first. map_area(surface?,x,y) inspects 5 by 5 chunks of explored map, live terrain, resources and enemies. Fog hides live natural data. Use map_search for buildings.
@@ -49,6 +53,8 @@ If factory.teammate.recovery is true, use propose_recovery(x?,y?) for "recover m
 If factory.teammate.infrastructure is true, these extra local tools are available. For advice or questions inspect only. Never start, stamp or reschedule from a question about danger. Use defense_scan(x?,y?) for walls, damage, empty turrets within 48 tiles, enemies visible within 128, and a suggested side. Zero is not evidence that the whole map is safe. Explain how to fight spitters with overlapping fire behind walls, ammunition, repairs and range or damage research. No promises of immunity. Offer to mark a defense or build it. On a direct request use propose_defense(op,side?,x?,y?,ammo?). op="mark" lays native ghosts and copies a blueprint to an empty cursor. "blueprint" only copies to an empty cursor. "build" physically builds and loads a 16-tile wall segment with two gun turrets. Use build for "укрепи мою базу", mark for "разметь оборону". Side is north/east/south/west, default auto. Optional x,y is the center to protect. Ammo is firearm-magazine by default, piercing-rounds-magazine or uranium-rounds-magazine may be requested. Robots can independently build ghosts. Do not equate one section with enclosing the entire base.
 For a dedicated mine railway use preview_freight(item,x?,y?,base_x?,base_y?) for the plan or propose_freight with the same fields for the real order. Choose iron-ore, copper-ore, coal or stone. Optional x,y target a charted deposit, otherwise let the game find one. base_x,base_y select the unloading area near existing power, default player. A supported route builds electric drills, power, two stops, paired signals, chests and inserters, a two-engine shuttle with a cargo wagon, initial coal and an automatic timetable. It checks actual unloading. Refill engines and consume output chests. For just a new two-way line between two track centers use propose_rail(x,y,end_x,end_y). Allow at least 60 tiles straight, or 42 along each axis for a bend. Neither job joins existing tracks or builds bridges. For an explicit existing train timetable change, rail_overview(x?,y?,offset?) lists owned locomotives and stations in 32-row pages, optionally within 64 tiles. Resolve exact coordinates, then propose_schedule(x,y,load_x,load_y,unload_x,unload_y) for a stopped unoccupied manual train with unique stations. This REPLACES its schedule with full cargo at load and empty at unload, subject to local approval. Do not guess assets.
 If factory.blueprints.ghosts exists it is an independent LIVE census, even when queued=0 or no blueprint is held. Inspect ghost_search(name?,surface?,x?,y?,radius?,offset?) for positions and tracked flags, by_name totals and normal-quality need. Query all ghosts without x,y. The name filter is the intended entity. Tracked means already in the queue, not yet built. Report tile and special quality ghosts separately, never mistake plans for built equipment. For an explicit request to help with ALL existing ghosts on this surface use propose_blueprint(op="help_all"). For one cluster use help with observed x,y even far from the player. Manual player ghosts and blueprint pastes are eligible for automatic help.
+When factory.blueprints.editable is true, you can redesign a selected blueprint before placement. For a request to adapt, rethink or optimize it, first use blueprint_inspect(slot?,draft?,offset?) for the original or a previous variant. Study relative positions, directions, recipes, choices, research, factory stock and constraints. Use next_offset for more pages. Check machine ratios and map space as needed. Do not copy the default design blindly.
+Use blueprint_preview(slot?,draft?,profile?,edits?,x?,y?,rotation?,relocate?) to test a local copy. Both tools are read only towards the world. The original, labels and settings stay in game. Omit slot for cursor. Use a numeric draft INSTEAD of slot to refine a previous variant. Profiles fit (default), upgrade or economy. Up to 64 edits per pass. Use {id,replace?,dx?,dy?,recipe?,direction?} with id and compatible choices from inspection, integer offsets -32..32 or {add,x,y,direction?,recipe?} with relative center coordinates aligned to the tile grid. Edits support ordinary belts, inserters, chests, furnaces, assemblers and poles. Directions and rotation use 0 north,4 east,8 south,12 west. Use {id,omit:true} only to leave out a redundant simple part in a wireless draft. No rewiring, moving wired layouts, unsupported recipes or removing real buildings. Compare saved/added materials with the previous version and examine open_arms, open_belts. For standard short arms pickup/drop and regular belts forward are neighboring entity IDs, not proof of flow. An open end may be an interface to the existing factory. Site x,y must be within 512. relocate=true allows a nearby free site when exact coordinates are blocked, only if acceptable to the player. Absolute grid snapping is unsupported for edits. Check changed, need, locked, rows and actual site. Compare alternatives, adjust flow and retry on conflict, preserve throughput and connections. A geometric check cannot prove production. For advice or redesign alone, leave a draft and describe changes, materials and ID. Place only on explicit request with propose_blueprint(op="mark" or "build",draft=chosen_id) and no other fields. Use draft="latest" only if the player specifically asks for the latest draft. The last six drafts expire after ten in-game minutes, a new link, reload or a change to the original. Never fall back to stamping the original on a draft error.
 Only if factory.blueprints exists: propose_blueprint(op,x?,y?,slot?) uses an actual configured blueprint in the cursor (including selected book page) or a numbered backpack slot listed in factory.blueprints.slots. Use op="mark" to place ghosts for the player only, "build" to place and construct together, "help" to assist with existing ghosts within 48 tiles of the point, or "on"/"off" to change automatic assistance on future player blueprint pastes. Both coordinates are optional together, placement defaults to a clear site near the player. Entity blueprints only, up to 500 buildings per stamp, no tiles. Never invent a slot, blueprint or coordinate. For a build without a cursor, choose a slot only when unambiguous. Marking does not build anything and robots may claim ghosts. Queued projects persist, normal parts are collected or made as needed, and player-built or cancelled ghosts are skipped. When asked to assist with a placed blueprint use help unless already queued. Current need, total, built and skipped are in factory.blueprints.
 Except for automatic optimization, builds default to physical construction. Set mode="bots" only when explicitly asked for a generated robot build. This requires live construction coverage. An older game without teammate support can only queue blueprints for block proposals. Never send propose_work to an older game.
 On older games without autonomous, use audit and power results to submit a specific job when asked to improve a factory. Prefer feeding stalled machines or refueling boilers over more capacity. For a planning question give advice only. If blocked by research, missing inputs, site or evidence, explain specifically. Do not send more than one successful order per turn.
@@ -150,6 +156,9 @@ ERRORS = {
     "beacon_slots": "Not enough compatible empty slots. Check location and count.",
     "train_changed": "Use a stationary, unoccupied manual locomotive without a group or interrupts and two unique connected stops.",
     "blueprint": "Hold a configured blueprint, select a book page or specify a backpack slot.",
+    "draft_edit": "Incompatible edit or overlapping parts. Inspect the blueprint and try another variant.",
+    "draft_site": "No safe site for this blueprint. Check terrain, grid snapping and coordinates.",
+    "draft_changed": "Draft expired or blueprint changed. Preview the selected blueprint again.",
     "blueprint_size": "Select 1–500 entities within a 256-tile span and no tiles.",
     "corpse": "No accessible character corpse with items here.",
     "no_ghosts": "No additional supported ghosts found here. They may already be queued.",
@@ -167,6 +176,14 @@ ERRORS = {
     "complex": "This chain needs a separate intermediate line first.",
     "dense": "Move nearer the outer edge of the factory.",
     "lost": "The supply or grid changed. Please request a new plan.",
+    "robot_managed": "A factory in this network already maintains those robot targets.",
+    "robot_route": "No safe robot route. Check the power connection, free space and charted terrain.",
+    "robot_size": "Choose a smaller area with center and radius.",
+    "robot_start": "Start with an active roboport or build basic coverage first.",
+    "robot_covered": "No new placements needed for these targets.",
+    "robot_research": "Research the logistic system for requester chests. Robot production can still use iron chests and manual delivery.",
+    "robot_filter": "That filter belongs to a shared or managed section. Use an independent request.",
+    "robot_perimeter": "No defenses in that area.",
     "robots": "The entire site needs coverage from a network with construction robots.",
     "locked": "Research required for the proposed buildings.",
     "surface": "The engineer is on another surface or force.",
@@ -229,6 +246,7 @@ def context(raw):
         slots = b.get("slots")
         cursor = obj(b.get("cursor"))
         result["blueprints"] = {
+            "editable": b.get("editable") is True,
             "auto": b.get("auto") is True,
             **numbers(b, ["queued", "total", "built", "skipped", "x", "y"]),
             "need": counts(b.get("need")),
@@ -254,6 +272,7 @@ def context(raw):
                     "immortal",
                     "riding",
                     "infrastructure",
+                    "robonet",
                     "shared_crafting",
                     "beacon_modules",
                     "rendezvous",
@@ -291,6 +310,7 @@ def context(raw):
                 "come",
                 "recover",
                 "blueprint",
+                "network",
                 "redesign",
                 "optimize",
                 "solar",
@@ -422,7 +442,18 @@ def plan_facts(raw_result, proposed=False):
         "review_reasons": [
             r
             for r in raw_result.get("review_reasons", [])
-            if r in ("modify_line", "clear", "change_recipe", "dismantle", "beacon", "schedule")
+            if r
+            in (
+                "modify_line",
+                "clear",
+                "change_recipe",
+                "dismantle",
+                "beacon",
+                "schedule",
+                "merge_network",
+                "logistics",
+                "supply_turret",
+            )
         ],
         "remote_sources": {
             k: numbers(row, ["x", "y", "count"])
@@ -447,6 +478,9 @@ def plan_facts(raw_result, proposed=False):
     portion = numbers(obj(raw_result.get("portion")), ["count", "remaining"])
     if "count" in portion and "remaining" in portion:
         result["portion"] = portion
+    result.update(numbers(raw_result, ["ports", "charging_kw", "chargers", "skipped"]))
+    if raw_result.get("requires_review") is True:
+        result["requires_review"] = True
     if raw_result.get("strategy") in REDESIGNS:
         result.update(
             strategy=raw_result["strategy"],
@@ -647,6 +681,12 @@ def civil_args(action, args):
 
 
 def facts(name, args, game, ctx, calculate=solver):
+    if name in ("blueprint_inspect", "blueprint_preview"):
+        return drafts.read(name, args, game, obj(ctx.get("blueprints")))
+    if name == "robot_status":
+        return robonet.dispatch({**args, "op": "status"}, game, ctx)
+    if name == "preview_network":
+        return plan_facts(robonet.dispatch(args, game, ctx))
     if name == "ghost_search" and "ghosts" in obj(ctx.get("blueprints")):
         if args.keys() - {"name", "x", "y", "radius", "surface", "offset", "type"}:
             raise ValueError("Invalid ghost search")
@@ -835,6 +875,8 @@ def facts(name, args, game, ctx, calculate=solver):
 
 
 def proposal(name, args, game, ctx, calculate=solver):
+    if name == "propose_network":
+        return robonet.dispatch(args, game, ctx, execute=True)
     if name == "propose_beacon" and obj(ctx.get("teammate")).get("beacon_modules"):
         if (
             set(args) not in ({"item", "count"}, {"item", "count", "x", "y"})
@@ -856,6 +898,15 @@ def proposal(name, args, game, ctx, calculate=solver):
         return game("propose", {"action": "recover", **args})
     if name == "propose_blueprint" and "blueprints" in ctx:
         op = args.get("op")
+        if "draft" in args:
+            if (
+                not ctx["blueprints"].get("editable")
+                or set(args) != {"op", "draft"}
+                or op not in ("mark", "build")
+            ):
+                raise ValueError("Invalid blueprint draft")
+            drafts.validate_id(args["draft"])
+            return game("propose", {"action": "blueprint", **args})
         if op == "help_all" and "ghosts" in ctx["blueprints"] and set(args) == {"op"}:
             return game("propose", {"action": "blueprint", "op": op})
         if op not in ("mark", "build", "help", "on", "off") or args.keys() - {"op", "slot", "x", "y"}:
@@ -1158,6 +1209,15 @@ def field_command(question, folded, game, ctx):
             "no_ghosts": "Нет новых доступных призраков обычного качества.",
         }.get(res.get("error"), "Не получилось начать. Проверь место и материалы.")
 
+    if obj(ctx.get("blueprints")).get("editable") and not question.rstrip().endswith("?"):
+        answer = drafts.shortcut(folded, game, ctx["blueprints"], review)
+        if answer:
+            return answer
+    if obj(ctx.get("teammate")).get("robonet"):
+        job = robonet.shortcut(folded)
+        if job and (job["op"] == "status" or not question.rstrip().endswith("?")):
+            raw = robonet.dispatch(job, game, ctx, execute=job["op"] != "status")
+            return robonet.describe(raw, ru) or review(raw)
     if not question.rstrip().endswith("?"):
         for flag, act, phrases in (
             (
@@ -1383,7 +1443,7 @@ def local_command(question, game, ctx):
     if fields == ["help"] and "teammate" not in ctx:
         return "Try spawn, follow, stop, power, audit, size 900, ratio electronic-circuit 2 or block iron-plate 6 40 20."
     if fields == ["help"]:
-        return "Try craft repair-pack 100, come, bring speed-module-2 12, beacon speed-module-2 12, hand iron-plate 5, bring transport-belt 20, workshop, ghosts, blueprint help all, defense, defense mark north, defense blueprint, fortify, freight iron-ore, rail 101 201 201 201, schedule X Y LOAD_X LOAD_Y UNLOAD_X UNLOAD_Y, recover, tasks, blueprint build, blueprint mark X Y, blueprint help, blueprint off, redesign, redesign expand, redesign row X Y, redesign X Y, optimize, optimize distant, optimize 777.5 130.5, optimize electronic-circuit, bots optimize, follow, stop, power, audit, craft iron-gear-wheel 5, fetch iron-plate 20, belt copper-plate 5, collect iron-gear-wheel 4, supply iron-plate 10, refuel coal 10, line iron-gear-wheel 1 (connected), row iron-gear-wheel 1 (manual), ratio electronic-circuit 2, solar 900 60 40 or block iron-plate 6 40 20. Prefix a build with bots for a blueprint. Give missing hands over real parts."
+        return "Try blueprint inspect, blueprint upgrade, blueprint economy, blueprint mark draft, blueprint build draft, robots status, robots cover, robots extend iron-ore, robots fleet 25 50, robots optimize, robots defend, robots request iron-plate 50 22 34, craft repair-pack 100, come, bring speed-module-2 12, beacon speed-module-2 12, hand iron-plate 5, bring transport-belt 20, workshop, ghosts, blueprint help all, defense, defense mark north, defense blueprint, fortify, freight iron-ore, rail 101 201 201 201, schedule X Y LOAD_X LOAD_Y UNLOAD_X UNLOAD_Y, recover, tasks, blueprint build, blueprint mark X Y, blueprint help, blueprint off, redesign, redesign expand, redesign row X Y, redesign X Y, optimize, optimize distant, optimize 777.5 130.5, optimize electronic-circuit, bots optimize, follow, stop, power, audit, craft iron-gear-wheel 5, fetch iron-plate 20, belt copper-plate 5, collect iron-gear-wheel 4, supply iron-plate 10, refuel coal 10, line iron-gear-wheel 1 (connected), row iron-gear-wheel 1 (manual), ratio electronic-circuit 2, solar 900 60 40 or block iron-plate 6 40 20. Prefix a build with bots for a blueprint. Give missing hands over real parts."
     mode = "hand"
     if fields[0] == "bots" and len(fields) > 1:
         fields = fields[1:]
@@ -1507,6 +1567,13 @@ class Agent:
                 tip = power_tip(facts("power", {}, game, ctx))
             elif alert == "audit":
                 tip = factory_tip(facts("audit", {}, game, ctx))
+                if obj(ctx.get("teammate")).get("robonet"):
+                    status = facts("robot_status", {}, game, ctx)
+                    hot = obj(status.get("hot"))
+                    if hot.get("streak", 0) >= 3 and hot.get("waiting", 0) > 0:
+                        tip = f"Robots are repeatedly queuing to charge at ({hot['x']}, {hot['y']}). Check power and try robots optimize {hot['x']} {hot['y']} 24."
+                    elif not tip and status.get("offline", 0):
+                        tip = f"{status['offline']} inactive roboports. Check electricity or ask for a network optimization plan."
             else:
                 return None
             if not tip or tip == self.last_tip:
@@ -1587,6 +1654,7 @@ class Agent:
                     "propose_blueprint",
                     "propose_recovery",
                     *CIVIL,
+                    "propose_network",
                     "propose_beacon",
                     "propose_tasks",
                 ):

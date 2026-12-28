@@ -6,7 +6,8 @@ local F = require("modules.factory_state")
 local S = require("modules.materials")
 local Scanner = require("modules.scanner")
 local World = require("modules.world_map")
-local P = {}
+local Draft = require("modules.blueprint_draft")
+local P = { reset_drafts = Draft.reset }
 local MAX = 500
 local function state(p)
   local st = storage.companion_blueprints
@@ -84,7 +85,7 @@ local function describe(stack)
 end
 function P.snapshot(p)
   local st = state(p)
-  local out = { auto = not st or st.auto, queued = st and #st.queue or 0, slots = {} }
+  local out = { editable = true, auto = not st or st.auto, queued = st and #st.queue or 0, slots = {} }
   local live = World.tools.ghost_search(p, {})
   out.ghosts = {
     total = live.total,
@@ -246,7 +247,18 @@ local function clear(p, pos, rx, ry, protected)
   end
   return true
 end
+function P.read(p, a, preview)
+  local ok, value = pcall(Draft.read, p, a, preview, selected, clear, zones)
+  if ok then
+    return value
+  end
+  log("[Engineer] Blueprint inspection failed: " .. tostring(value):sub(1, 180))
+  return { error = "draft_edit" }
+end
 local function place(p, a, pos)
+  if a.draft then
+    return Draft.apply(p, a, selected, clear, zones)
+  end
   local stack = selected(p, a.slot)
   if not stack or not stack.is_blueprint_setup() then
     return nil, "blueprint"

@@ -271,6 +271,20 @@ function P.describe(o, c, a, pending)
         or "Travel to mine"
     end
   end
+  if o.robot then
+    local w = o.robot
+    r.title = "Robot network   /   " .. w.op
+    if w.started then
+      local row = w.rows[w.index]
+      r.phase = row and "Build network"
+        or o.stage == "verifying" and "Check power and coverage"
+        or "Configure logistics"
+      if row then
+        r.path = row.name .. at(row.position)
+      end
+      count(r, w.index - 1, #w.rows, "placements")
+    end
+  end
   if o.beacons and o.stage == "installing" then
     r.phase = "Loading beacons"
     count(r, (o.next_beacon or 1) - 1, #o.beacons, "beacons")

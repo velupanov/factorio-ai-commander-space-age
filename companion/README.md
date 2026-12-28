@@ -79,6 +79,43 @@ Freight uses two drills, two opposed locomotives, one wagon and two output chest
 
 The track planner tries dedicated straight and bent routes on surveyed ground. Allow at least 60 tiles for a straight line or 42 tiles on each axis for a right angle, with a combined limit of 4,096 tiles. Choose different endpoints if water, cliffs, existing tracks, buildings or protected areas block the route. There is no junction or bridge planner. Removing identified trees or rocks and changing an existing train schedule require local approval. Check fuel and connectivity when scheduling an existing train.
 
+### Robot networks
+
+The local Rust planner links roboports, finds clear spaces and routes electric poles around surveyed obstacles. The engineer collects or makes the parts, walks to each site and checks the resulting network in game. The map survey stays on the paired computers. The model receives selected statistics and plan summaries.
+
+| In-game command | Result |
+| --- | --- |
+| `robots status` | Read live robot counts, availability, repair pack stock and charging queues. |
+| `robots cover` | Link production and defense sites on the current surface. Add `X Y radius` to cover a square. |
+| `robots extend iron-ore` or `robots extend 420 150` | Reach an uncovered charted patch or a point from an active network. |
+| `robots optimize` | Fill coverage gaps, restore power to inactive ports and add capacity near queued robots. |
+| `robots fleet 25 50` | Maintain totals of 25 construction and 50 logistics robots. Repeat to change limits on the same line. |
+| `robots load 5 10` | Insert 5 more construction and 10 more logistics robots at an existing live port. |
+| `robots request iron-plate 50 120 80` | Set a normal-quality request at (120, 80). Keep unrelated filters. |
+| `robots defend` | Supply reachable gun turrets and stock repair packs in the network. |
+
+The network needs power and unlocked technology. For spans over 600 tiles the planner follows occupied sites across the map. A survey covers up to 4.5 million tiles and 65,536 targets. For a very dense base or a route over 1,000 placements, use smaller jobs with a radius up to 300. For ore, the search checks charted patches within 2,000 tiles. Queue measurements are sampled every five game seconds. A small queue must persist across samples to justify expansion. Up to three extra ports can be planned at a congested port. If no safe powered route is available, choose a nearer endpoint.
+
+A new robot factory reads fleet totals from its own roboport and limits the two output inserters through the circuit network. With requester chests, a third assembler produces flying robot frames. Supply steel, batteries, electric engine units, electronic circuits and advanced circuits through the same logistics network. Before requester research the engineer brings ready frames and circuits to ordinary input chests between jobs while linked, with auto-supply on. Stop cancels those deliveries. Repeat the fleet request to resume them. The periodic audit flags persistent charging queues without starting a job. The perimeter job seeds a provider chest and feeds up to 64 accessible gun turrets per run. Ongoing ammunition and repair pack supply depends on network stock. The native inserters, requests and robots keep working without the relay.
+
+New construction starts immediately. Review changes to existing equipment, turret feeds, robot limits, loading, power restoration and network mergers in game. The engineer rechecks the affected objects before editing them. Shared requester sections are preserved. For a read-only estimate ask for a plan and materials first.
+
+### Revising blueprints
+
+Select a blueprint, then ask the engineer to compare alternatives before placement. For example, ask “Keep the same inputs and outputs. Replace yellow belts with red, check the inserters and show how the bill changes.” Then ask to mark or build a specific variant. A design discussion leaves the world unchanged.
+
+| In-game command | Result |
+| --- | --- |
+| `blueprint inspect` | List the selected blueprint's parts. |
+| `blueprint fit` | Look for a free site and orientation. |
+| `blueprint upgrade` or `blueprint economy` | Preview a higher or lower researched tier where compatible. |
+| `blueprint mark draft 2` | Place ghosts from draft 2. |
+| `blueprint build draft` | Place the latest draft and start building together. |
+
+The model can inspect 64 entities per page and make up to 64 edits per pass. It can revise an earlier draft, shift individual parts by up to 32 tiles per axis, rotate them, change supported solid assembler recipes and add or omit simple components. Wire-connected layouts have stricter movement and omission checks. Revisions support ordinary belts, inserters, chests, poles, assembling machines and furnaces. No automatic rewiring or absolute grid snapping. Endpoint checks show neighboring parts on standard belts and short inserters. Test production after placement to verify flow.
+
+The game keeps the six most recent drafts for up to ten game minutes. Relinking, clearing chat or reloading discards them. Keep the same original selected until you place the revised design. The game checks the source, surface and site again at placement. It never writes the changes back to the source blueprint.
+
 ### Shared blueprints
 
 Type `ghosts` or `покажи призраков` for a fresh count across the current surface, including old and untracked placements. The model can page through coordinates with `ghost_search`. Use `blueprint help all` or `дострой все призраки` to adopt eligible building ghosts, including those placed before the first link. Repeating the command skips tracked work.
@@ -93,7 +130,7 @@ Automatic help starts after the first link and is saved. The engineer tracks new
 | `blueprint help` | Help with existing eligible ghosts within 48 tiles. Add X and Y to choose a different center. |
 | `blueprint off` or `blueprint on` | Disable or enable automatic help with future placements. |
 
-A stamp uses a configured cursor blueprint, active book page or listed backpack slot. Choose clear charted ground within 512 tiles, up to 500 buildings in an area up to 256 tiles wide and high. Stamp commands exclude tile blueprints and never force replacement. Automatic help with your own pastes covers normal-quality building ghosts in batches. Tiles, module delivery, special-quality buildings and remaining item requests are left to you or the robots. Only the bill, counts, positions and slot numbers are shared with the model. Blueprint strings, labels and tags stay in the game.
+A stamp uses a configured cursor blueprint, active book page or listed backpack slot. Choose clear charted ground within 512 tiles, up to 500 buildings in an area up to 256 tiles wide and high. Stamp commands exclude tile blueprints and never force replacement. Automatic help with your own pastes covers normal-quality building ghosts in batches. Tiles, module delivery, special-quality buildings and remaining item requests are left to you or the robots. Inspection can share prototype names, local numbers, recipes, relative positions, directions, endpoint hints, slot numbers and material counts with the model. Blueprint strings, labels and tags stay in the game.
 
 ### Map and statistics
 
@@ -160,10 +197,12 @@ Repairs preserve the existing machine and recipe. The engineer checks for new pr
 | `supplies`, `propose_work` | Check the engineer and supply chests, then request gathering, manufacturing, deliveries or production lines. |
 | `propose_solar`, `propose_block`, `propose_engineer` | Submit a physical build, robot blueprint or companion command. |
 | `factory_lookup` | Inspect chests, production, outputs, belts or corpses by item, surface and page. |
+| `robot_status`, `preview_network`, `propose_network` | Inspect networks, estimate materials and power or start a reviewed or routine logistics job. |
+| `blueprint_inspect`, `blueprint_preview` | Inspect a blueprint or draft and compare revisions before placing ghosts. |
 | `propose_blueprint`, `propose_recovery` | Place or help build a blueprint or retrieve real stacks from a character corpse. |
 | `propose_tasks` | Submit a sequence of independent jobs with a result for each. |
 
-The four math tools also appear in the upstream Rust MCP catalog. The Mac invokes only these functions in an isolated working directory. The agent can try new inputs but has no arbitrary Lua, shell, file, area demolition or instant-build tool. The single-player workflow covers the above actions. Other upstream multiplayer features remain on their original transport.
+The four math tools also appear in the upstream Rust MCP catalog. The Mac uses an isolated working directory for those calculations and the offline `fai-mcp --robonet` geometry planner. The agent can try new inputs but has no arbitrary Lua, shell, file, area demolition or instant-build tool. The single-player workflow covers the above actions. Other upstream multiplayer features remain on their original transport.
 
 The engineering estimates target standard Nauvis recipes, normal quality and sunlight. Production comparisons assume iron and copper plates as inputs where applicable, no modules and stone furnaces. Compare machine demand with the whole grid separately. Actual rates depend on belts, inserters, research, terrain, fuel, fluids and other loads. Treat custom recipes and other surfaces as estimates. Local audits are centered on the current player, up to 128 tiles. The inventory check counts the backpack, excluding logistics storage.
 
@@ -247,6 +286,8 @@ dist/venv/bin/ruff check companion/mac companion/tests
 dist/venv/bin/mypy --check-untyped-defs companion/mac
 dist/venv/bin/python -m unittest discover -s companion/mac -v
 # Optional Docker tests with a local headless Factorio distribution
+dist/venv/bin/python companion/tests/smoke_engine.py --base-only --robots-only
+dist/venv/bin/python companion/tests/smoke_engine.py --robots-only
 dist/venv/bin/python companion/tests/smoke_engine.py --base-only --rail-only
 dist/venv/bin/python companion/tests/smoke_engine.py --base-only --freight-only
 dist/venv/bin/python companion/tests/smoke_engine.py --base-only --workshop-only

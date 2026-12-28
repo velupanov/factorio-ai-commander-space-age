@@ -746,7 +746,7 @@ local function auto_equip(c)
     end
   end
   -- Keep the requested magazines in the backpack until both turrets have been supplied.
-  if work and work.order and work.order.action == "fortify" then return end
+  if work and work.order and (work.order.action == "fortify" or work.order.robot) then return end
   local ammo = c.get_inventory(defines.inventory.character_ammo)
   if ammo and #ammo >= 1 then
     local cur = ammo[1].valid_for_read and ammo[1].name or nil

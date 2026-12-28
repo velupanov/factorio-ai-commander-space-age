@@ -441,6 +441,7 @@ end
 -- INSERT_RAIL
 -- INSERT_FREIGHT
 -- INSERT_WORKSHOP
+-- INSERT_ROBOTS
 real_script.on_nth_tick(5, function()
   local s = _G.game.surfaces[1]
   desktop.index, desktop.name, desktop.position = 1, "Alice", { x = 0, y = 0 }
@@ -492,6 +493,9 @@ real_script.on_nth_tick(5, function()
   local say = function(text)
     storage.last_report = text
     log(text)
+  end
+  if phase:find("^robonet_") then
+    return test_robots(s, c, phase, say)
   end
   if phase:find("^bench_") then
     return test_workshop(s, c, phase, say)

@@ -1,4 +1,5 @@
 -- The network session, voice requests and unapproved proposals are never saved.
+local RobotWork = require("modules.robot_work")
 local Civil = require("modules.civil_works")
 local Preview = require("modules.plan_preview")
 local UI = require("modules.companion_ui")
@@ -89,6 +90,7 @@ local function refresh(p)
   })
 end
 local function reset(index)
+  Blueprints.reset_drafts()
   Preview.clear()
   question, incoming, suggestion, compared = nil, nil, nil, nil
   owner, queue, pending, session, last, port = index, {}, nil, nil, nil, nil
@@ -144,6 +146,7 @@ local function action(p, id, text)
     reset(owner)
     UI.clear(p)
     Dialog.clear(p)
+    Blueprints.reset_drafts()
   elseif id == "stop" then
     pending, suggestion = nil, nil
     Preview.clear()
@@ -363,6 +366,9 @@ local errors = {
   train_changed = "Select a stationary manual train without passengers, interrupts or a group and two uniquely named connected stops.",
   corpse = "No eligible character corpse with items on this surface.",
   blueprint = "Hold a configured blueprint, select a book page or specify its backpack slot.",
+  draft_edit = "Invalid blueprint edit. Inspect the selection and choose compatible parts.",
+  draft_changed = "The draft expired or the selected blueprint changed. Preview it again.",
+  draft_site = "No safe site for this layout. Check grid snapping or try a different site.",
   blueprint_size = "Choose a blueprint with 1 to 500 buildings and no tiles, up to 256 tiles wide or high.",
   no_ghosts = "No new supported ghosts here. Check the existing projects and normal quality.",
   redesign = "No safe redesign found. Select a connected normal-quality assembler or stone furnace without modules, wires or a locked recipe. Check research and room for expansion.",
@@ -376,6 +382,13 @@ local errors = {
   feeds = "Missing nearby input sources.",
   complex = "This chain needs more upstream machines. Build an intermediate line first.",
   dense = "Too many nearby entities. Move to the edge of the factory.",
+  robot_start = "Choose an existing active robot network first.",
+  robot_route = "No safe powered route. Check free space, obstacles and radar coverage.",
+  robot_size = "Choose a smaller robot service area with center and radius.",
+  robot_covered = "No new placements needed in this area.",
+  robot_research = "Research the logistic system to use requester chests.",
+  robot_filter = "This item uses a shared or managed filter. Choose an independent request slot.",
+  robot_perimeter = "No walls or gun turrets in that area.",
   robots = "The entire blueprint needs coverage from one network with construction robots.",
   conflict = "Placement blocked or already built. Choose another site.",
   busy = "I'm busy. Use Stop before replacing this order.",
@@ -556,6 +569,22 @@ local function dispatch(h, p, r, id, source)
     end
     thinking, question, incoming = nil, nil, nil
     return { sent = true }
+  end
+  if cmd == "blueprint_inspect" or cmd == "blueprint_preview" then
+    return Blueprints.read(p, a, cmd == "blueprint_preview")
+  end
+  if cmd == "robot_survey" then
+    return RobotWork.scan(p, a)
+  end
+  if cmd == "robot_preview" then
+    if a.action ~= "network" then
+      return { error = "item" }
+    end
+    local plan, report = Work.prepare(h, p, a)
+    if plan then
+      report.requires_review = plan.review
+    end
+    return report
   end
   if cmd == "factory_lookup" then
     return Factory.lookup(p, a)
