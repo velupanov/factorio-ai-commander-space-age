@@ -1,6 +1,6 @@
 {
   "name": "factorio_ai_bridge",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "title": "Factorio AI Bridge",
   "author": "Vladislav Lupanov",
   "homepage": "https://github.com/velupanov/factorio-ai-commander-space-age/tree/windows-single-player",
@@ -9,5 +9,5 @@
     "base >= 2.0.0",
     "? space-age"
   ],
-  "description": "Chat with an engineer who follows you, gathers supplies, crafts and builds in single player. Type /fai-link and open Engineer."
+  "description": "Chat in your language with an engineer who follows you, gathers supplies and builds connected production lines in single player. Type /fai-link and open Engineer."
 }

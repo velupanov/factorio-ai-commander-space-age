@@ -34,6 +34,7 @@ with tempfile.TemporaryDirectory(dir=root / "dist") as temp:
     harness = (
         (here / "engine.lua")
         .read_text()
+        .replace("-- INSERT_LINES", (here / "lines.lua").read_text())
         .replace("-- INSERT_MODULE", sp.read_text().rstrip().removesuffix("return M"))
     )
     for kind in ("iron-plate", "steam"):
@@ -88,7 +89,7 @@ with tempfile.TemporaryDirectory(dir=root / "dist") as temp:
             "--benchmark",
             "/fixture/test.zip",
             "--benchmark-ticks",
-            "1800",
+            "23000",
             "--benchmark-runs",
             "1",
         ],
@@ -97,6 +98,14 @@ with tempfile.TemporaryDirectory(dir=root / "dist") as temp:
         timeout=140,
         check=False,
     )
-    if run.returncode or "TEAMMATE_LINE_OK" not in run.stdout:
-        raise SystemExit((run.stdout + run.stderr)[-2300:])
-    print("TEAMMATE_LINE_OK")
+    if run.returncode or "TEAMMATE_LINE_OK" not in run.stdout or "FURNACE_REPAIR_OK" not in run.stdout:
+        raise SystemExit(
+            "\n".join(
+                line
+                for line in (run.stdout + run.stderr).splitlines()
+                if not line.startswith("Running update")
+            )[-2500:]
+        )
+    print(
+        "TEAMMATE_LINE_OK CONNECTED_LINE_OK AUTONOMOUS_WORK_OK ROBOT_PRODUCTION_OK LIVE_PROGRESS_OK FURNACE_REPAIR_OK"
+    )

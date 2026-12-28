@@ -987,6 +987,7 @@ end
 
 local steps = {}
 local materials = require("modules.materials")
+function steps.mate_manufacture(a,t) return materials.fabricate(a,t,go) end
 function steps.mate_delivery(a,t) return materials.deliver(a,t,go) end
 function steps.mate_pickup(a, t) return materials.step(a,t,go) end
 

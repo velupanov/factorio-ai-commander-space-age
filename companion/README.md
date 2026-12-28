@@ -24,13 +24,29 @@ Factorio + AI Bridge <-- localhost UDP --> FactoryBridge.exe
 4. Try `/fai-ask Check my factory for bottlenecks. Compare assembler tiers at 1 green circuit per second under 250 kW. What should I change first?` You can also use `@ai` or `!ai` in chat. Ask a follow-up to revise the budget.
 5. Use `/fai-cancel` to discard the current proposal or `/fai-unlink` to disconnect. Approved jobs persist independently. Save and load resets the link and approvals.
 
+### Following a job
+
+Engineer opens under the upper-left toolbar. Drag the title to reposition the window. Closing the window keeps the order running. Reopen it with the top button or `/fai-chat`. The task panel preserves the active step independently of chat history. It shows elapsed game time, current operation, next steps, shortages and progress within the current step. Hover over the detail line for long lists. The engineer checks available supplies every five game seconds and tests real output once per game second. The panel counts physical robot placements separately from pending ghosts.
+
 ### Working together
 
-**Dictate** listens for one English utterance through Windows desktop speech recognition and puts the result in the draft box. Review it and press Send. **Voice off** toggles local spoken replies. This optional feature uses fixed Windows PowerShell commands and System.Speech. It requires a microphone and installed desktop recognizer for dictation, and a local voice for playback. The relay removes voice controls before forwarding the poll response. No microphone recording or unconfirmed draft is sent to the Mac.
+Chat in any language supported by the model. The engineer responds in the language of your latest message. For example, try “Построй линию электронных схем. Подведи ленты и питание.” Use **Approve** or type `одобряю`. Russian shortcuts include `следуй за мной`, `отмена`, `стоп` and `очистить`. Buttons, local status messages, offline commands and prototype IDs remain in English unless a shortcut is listed.
+
+**Dictate** listens for one utterance through Windows desktop speech recognition and puts the result in the draft box. Review it and press Send. **Voice off** toggles local spoken replies. This optional feature uses fixed Windows PowerShell commands and System.Speech. It requires a microphone and installed desktop recognizer for dictation, and a local voice for playback. Dictation prefers a recognizer matching the Windows region. Cyrillic replies use a Russian desktop voice when installed. The relay removes voice controls before forwarding the poll response. No microphone recording or unconfirmed draft is sent to the Mac.
 
 The window keeps up to 80 entries per player in the save. **Clear** removes this history, the draft, pending requests and approval, and resets the Mac conversation. Older save files and console history are separate. **Stop** interrupts active work and following. **Cancel** discards a pending order. Neither removes existing buildings.
 
 Try “Improve my factory. Check power and materials first.” The agent inspects power and nearby machines, then can propose a specific job. Local alerts stay advisory. The first approval brings an empty-handed engineer to your surface if needed. Work uses normal-quality materials, researched recipes, a walking character and actual crafting time. The engineer resumes following when idle. On a shortage it checks again every five game seconds and accepts a handoff or one collection, crafting or line-building side order. The original job resumes afterwards.
+
+### Autonomous projects
+
+Stand near a stalled assembler or furnace and type `optimize` or “Оптимизируй производство”. These work requests go straight to the game planner. Questions about possible improvements remain conversational. For one approval, the engineer works through one local project and its dependencies. Use `optimize electronic-circuit` to repair or expand that specific product. Use `bots optimize` to require construction robots.
+
+The planner inspects machines within 48 tiles, compares local theoretical inputs and outputs, and checks for missing ingredients, missing output inserters, dry boilers and disconnected equipment. It tries up to four ranked repairs. An outpost with ore, coal and electricity but no production machines can receive a first smelter. The ground preview shows feeds in blue, wire spans in yellow, machines in green and output in orange. It disappears on approval, cancellation, unlink or expiry. Each supply connection draws continuously. The preview places no ghosts and moves no items.
+
+For an optimization build, a stocked construction network covering the whole site can do the work. Otherwise the engineer walks to eligible chests, machine outputs and belts for real parts. Connected lines and optimization never use the character crafting queue. When the game settings permit, a plan can include a separate powered assembler for missing construction parts. It needs one real starter assembler. The engineer walks to it, loads ingredients, waits for each batch, takes the results and continues the approved work. The machine stays on the map and the engineer can reuse it while it is idle and unconnected to other processes. A shortage pauses the project for resupply. Disabled auto-supply and auto-crafting also restrict gathering and manufacturing. Explicit `craft` remains available for handcrafting.
+
+Repairs preserve the existing machine and recipe. The engineer checks for new production after construction. A successful verification does not guarantee a sustained rate. Existing approved buildings, contents and robot orders can remain after a stop. If there is no safe project, the engineer reports a blocker or asks for a product. This single-player builder covers local solid-item production and construction robots. It cannot run arbitrary player actions, reconfigure trains, build an entire mine or manage fluid networks.
 
 ### Capabilities
 
@@ -41,18 +57,31 @@ Try “Improve my factory. Check power and materials first.” The agent inspect
 | `compare_production` | Solve up to three assembler tiers, rank by power or machine count, and report input rates and parallel belts. Repeat with a changed target or kW budget. |
 | `size_power` | Compare day/night solar with accumulators against steam. Reserve defaults to 15%. |
 | `plan_block` | Generate a material list, footprint, performance and connection points for steam or iron/copper smelting. |
-| `supplies`, `propose_work` | Check the engineer and nearby chests, then request gathering, handcrafting, deliveries or assembler rows. |
+| `factory_floor` | Inspect repair candidates, belts, outputs, chests and local robot networks for up to 12 items. |
+| `preview_optimization` | Compare project feasibility and material needs without creating a pending order. |
+| `propose_optimization` | Inspect a local production problem and propose the full sequence through verification. |
+| `supplies`, `propose_work` | Check the engineer and nearby chests, then request gathering, handcrafting, deliveries or production lines. |
 | `propose_solar`, `propose_block`, `propose_engineer` | Ask the player to approve a physical build, robot blueprint or companion command. |
 
 The four math tools also appear in the upstream Rust MCP catalog. The Mac invokes only these functions in an isolated working directory. The agent can try new inputs but has no arbitrary Lua, shell, file, demolition or instant-build tool. The single-player workflow covers the above actions. Other upstream multiplayer features remain on their original transport.
 
 The engineering estimates target standard Nauvis recipes, normal quality and sunlight. Production comparisons assume iron and copper plates as inputs where applicable, no modules and stone furnaces. Compare machine demand with the whole grid separately. Actual rates depend on belts, inserters, research, terrain, fuel, fluids and other loads. Treat custom recipes and other surfaces as estimates. Local audits are centered on the current player, up to 128 tiles. The inventory check counts the backpack, excluding logistics storage.
 
+### Connected production lines
+
+Stand near the supply and ask for a product. For example, try `line electronic-circuit 1` near an iron plate belt, copper plates and a powered pole. The engineer can build a copper cable assembler as part of this order. A proposal lists the input locations, connection to the grid, output location, building bill and shortages. Check which existing machines might be affected before approving. Every new connection keeps drawing while the line can accept items.
+
+- The planner looks for normal-quality items on transport belts, in operating or stocked machine outputs and in ordinary, provider or storage chests within 48 tiles. It uses a powered pole within 64 tiles. It can add up to two layers of simple intermediate machines. Supply the ore, coal, plates or other materials needed upstream. A finite chest can run out.
+- Each ingredient gets a filtered pickup and a separate belt. The planner routes around obstructions and extends the grid with small poles. Approved connector belts, pickup arms and connecting poles can run alongside existing structures. The main layout keeps the configured clearance. The engineer does not remove or rotate the original belt. If no path fits, try a clear area or a closer feed.
+- Choose one to six rows. For one or two ingredients, multiple rows use splitters. Three or four ingredients use long-handed inserters. A slow supply limits throughput. Use unlocked solid recipes for assembling machine 1, or coal-fired stone furnaces for iron plate, copper plate, steel or stone brick. The planner does not build mines, electricity generation, pipes or underground crossings as part of a line.
+- Leave out coordinates for automatic siting. An explicit line anchor must be within 60 tiles on each axis. The search stays within 63 tiles on each axis and 500 placements. The engineer checks the planned network, orientation, filters, machine production and each output chest for up to five game minutes. A successful test confirms a first batch. Keep the input feeds stocked for sustained production.
+
 ### Commands that work without a model
 
 | In-game command | Result |
 | --- | --- |
 | `/fai-ask help` | List shortcuts. |
+| `optimize`, `optimize electronic-circuit`, `bots optimize` | Propose an autonomous repair, a specific product or robot-only construction. |
 | `/fai-ask power`, `/fai-ask audit` | Estimate headroom or flag repeated starvation and blocked output. |
 | `/fai-ask ratio electronic-circuit 2` | Compare machine counts and energy for two circuits per second. |
 | `/fai-ask size 900` | Size extra generation in kW with 15% reserve. |
@@ -60,12 +89,14 @@ The engineering estimates target standard Nauvis recipes, normal quality and sun
 | `craft iron-gear-wheel 3`, `give iron-plate 6` | Request three gears or immediately hand over plates when within reach. |
 | `fetch iron-plate 10`, `belt iron-plate 5`, `collect iron-gear-wheel 3` | Gather from storage, belts or machine and line outputs. |
 | `refuel coal 10`, `supply iron-plate 5` | Carry items to a nearby boiler or compatible assembler. |
-| `line iron-gear-wheel 1` | Build up to six chest-fed rows of assembling machine 1. Supply the west inputs and connect power. |
+| `line iron-gear-wheel 1` | Find iron plates, route belts and power, build a gear line and check the output. |
+| `line iron-plate 1` | Supply a furnace from nearby ore and coal. |
+| `row iron-gear-wheel 1` | Build a manually supplied row. Feed the west chest and connect power. |
 | `/fai-ask solar 900 60 40` | Propose a solar field for 900 kW plus reserve at absolute X 60, Y 40. The link substation sits north of the anchor. |
 | `/fai-ask block iron-plate 6 40 20` | Propose six stone furnaces at X 40, Y 20. Also supports copper-plate. Supply ore and coal. |
 | `/fai-ask block steam 2 50 30` | Propose two boilers and four engines. Choose a north-facing shoreline for the pump and supply coal. |
 
-The builder checks placement before asking, then repeats the check at approval. Only one proposal is active. Approve it once within two minutes of simulation with the button, `approve` or `/fai-approve`. The default is character construction. Prefix a building command with `bots` to request ghosts. A single construction network with robots must cover the whole layout. You still need materials and external connections. Friendly ordinary, storage and provider chests within 48 tiles of the order can supply regular jobs. Disable automatic supply or crafting in the game settings to restrict this. The solar tool requires panel, accumulator and substation research. All layouts are limited to 500 entities, within 512 tiles. Choose clear land away from player structures.
+The builder checks placement before asking, then repeats the check at approval. Only one proposal is active. Approve it once within two minutes of simulation with the button, `approve` or `/fai-approve`. Except for automatic robot selection in optimization, the default is character construction. Prefix a building command with `bots` to request ghosts. A single construction network with robots must cover the whole layout. You still need materials. Standalone blocks, solar fields and manual rows require external connections. Friendly ordinary, storage and provider chests within 48 tiles of the order can supply regular jobs. Disable automatic supply or crafting in the game settings to restrict this. The solar tool requires panel, accumulator and substation research. All layouts are limited to 500 entities within 512 tiles. Connected lines use the shorter distances above. Choose clear land away from player structures.
 
 ## Set up the Mac from source
 
@@ -108,13 +139,16 @@ Run `dist/venv/bin/python companion/mac/compat.py` separately. It requires the M
 (cd rust && cargo test --locked --lib --test mcp --test agent --test companion && cargo clippy --locked --lib)
 rust/target/debug/fai check-mod
 find mod -name '*.lua' -exec luac -p {} \;
-(cd companion/relay && go vet ./... && go test -race ./... && go build -trimpath -o ../../dist/relay-test .)
+(cd companion/relay && go vet ./... && GOOS=windows GOARCH=amd64 go vet ./... && go test -race ./... && go build -trimpath -o ../../dist/relay-test .)
 dist/venv/bin/python -m pip install ruff mypy
 dist/venv/bin/ruff check companion/mac companion/tests
 dist/venv/bin/mypy --check-untyped-defs companion/mac
 dist/venv/bin/python -m unittest discover -s companion/mac -v
+# Optional Docker tests with a local headless Factorio distribution
+dist/venv/bin/python companion/tests/smoke_engine.py --base-only
+dist/venv/bin/python companion/tests/smoke_engine.py
 ```
 
-For the optional engine smoke test, unpack the Linux 2.1 headless distribution under `dist/factorio` and run `dist/venv/bin/python companion/tests/smoke_engine.py` with Docker. It creates a disposable world in a temporary directory, substitutes a player and UDP socket, and calls the real mod handlers and construction queue. A benchmark then exercises actual walking, transfers, crafting, construction, item production and robot coverage. Add `--base-only` to run without the expansions. GUI widgets and speech devices use test doubles. The regular client does not use this test world.
+For the optional engine smoke test, unpack the Linux 2.1 headless distribution under `dist/factorio` and run `dist/venv/bin/python companion/tests/smoke_engine.py` with Docker. It creates a disposable world in a temporary directory, substitutes a player and UDP socket, and calls the real mod handlers and construction queue. A benchmark then exercises actual walking, transfers, crafting, construction, source changes, mixed inventories, power extension and actual production of gears, circuits, plates and inserters. It also checks a ground preview, a repair with no handcrafting, manufacturing construction belts, robot selection and construction by real robots from a provider chest. Add `--base-only` to run without the expansions. GUI widgets and speech devices use test doubles. The harness checks window placement at two UI scales, drag persistence, migration of an existing draft, shortage details and the live progress counters. The regular client does not use this test world.
 
 For a Windows playtest, verify that cancelling an order or letting one expire leaves the save unchanged. Approve a spawn and confirm the engineer is visible, then ask for a power diagnosis. Try a blocked site before a clear one. Pause and unpause, disconnect with `/fai-unlink`, reload and reconnect. If the relay stops responding, confirm the game was launched with the UDP flag, the console is closed and the simulation is running. Reissue `/fai-link` after changing saves or restarting the relay.

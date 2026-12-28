@@ -2,6 +2,9 @@
 local A = require("modules.agent_controller")
 local B = require("modules.builder")
 local S = require("modules.materials")
+local Lines = require("modules.production_line")
+local Progress = require("modules.work_progress")
+local Opportunities = require("modules.opportunities")
 local util = require("modules.util")
 local M = {}
 local blocks = {
@@ -94,7 +97,11 @@ local function inspect(h, p, o, entities)
     end
   end
   local res = h.check_placement(build)
-  if res.preflight.conflict > 0 or not next(res.need) or (o.action == "line" and res.preflight.exists > 0) then
+  if
+    res.preflight.conflict > 0
+    or not next(res.need)
+    or ((o.action == "line" or o.action == "optimize") and res.preflight.exists > 0)
+  then
     return { error = "conflict", preflight = res.preflight }
   end
   build.mode, build.dry_run = o.bots and "ghost" or "character", nil
@@ -106,6 +113,104 @@ local function inspect(h, p, o, entities)
     end
   end
   return { preflight = res.preflight }
+end
+
+local function optimize(h, p, o, a)
+  if a.item and not S.simple(a.item) then
+    return { error = "item" }
+  end
+  local choices, n, boiler = Opportunities.scan(p, a.item)
+  local function check(list)
+    return inspect(h, p, o, list)
+  end
+  local function report(result)
+    if result.error then
+      return result
+    end
+    result.machines = n
+    result.targets = #choices
+    result.product = o.item
+    result.repair = o.line and o.line.target ~= nil
+    o.description = ("Inspected %d machines. "):format(n) .. o.description
+    if o.line then
+      o.description = o.description .. " Verify a fresh batch after construction."
+    end
+    return result
+  end
+  if boiler and not a.item and not o.bots then
+    local pos = boiler.position
+    o.destination, o.item, o.count = boiler, "coal", 10
+    o.need = { coal = 10 }
+    o.description = ("Restore fuel to the dry boiler at (%g, %g) with 10 coal."):format(pos.x, pos.y)
+    return report({})
+  end
+  local failure
+  for i = 1, math.min(#choices, 4) do
+    local result = Lines.upgrade(p, o, choices[i], check)
+    if not result.error then
+      return report(result)
+    end
+    failure = failure or result
+  end
+  if failure then
+    return failure
+  end
+  if a.item then
+    o.item, o.count = a.item, 1
+    return report(Lines.prepare(p, o, { item = a.item, count = 1 }, check))
+  end
+  if n == 0 then
+    -- At a mining outpost the next step can be a first smelter. Require
+    -- actual ore, fuel and power before offering it.
+    for _, item in ipairs({ "iron-plate", "copper-plate" }) do
+      o.item, o.count = item, 1
+      local result = Lines.prepare(p, o, { item = item, count = 1 }, check)
+      if not result.error then
+        o.description = "Local ore and coal are available for a first smelter. " .. o.description
+        return report(result)
+      end
+      if result.error == "grid" then
+        return result
+      end
+    end
+  end
+  return { error = "healthy", machines = n }
+end
+
+local function manufacturing_plan(h, p, c, o, res)
+  local assembler = p.force.recipes["assembling-machine-1"]
+  if not assembler or not assembler.enabled or #o.build.entities >= 500 or storage.config.auto_craft == false then
+    return
+  end
+  local site, station = Lines.workshop(p, o)
+  if not site then
+    return
+  end
+  if station then
+    if not B.is_ai_built(station) then
+      return
+    end
+  else
+    local workshop = { surface = o.surface, action = "line" }
+    if inspect(h, p, workshop, { site }).error then
+      return
+    end
+  end
+  o.station_site, o.station, o.fabricate = site, station, true
+  local trial = S.plan(p, c, o)
+  if #trial.crafts == 0 then
+    o.station_site, o.station, o.fabricate = nil, nil, nil
+    return
+  end
+  local products = {}
+  for _, task in ipairs(trial.crafts) do
+    products[task.recipe] = (products[task.recipe] or 0) + task.count
+  end
+  res.manufacture = products
+  local what = station and "reuse the parts assembler" or "build one additional assembling-machine-1"
+  o.description = o.description
+    .. (" If needed, %s at (%g, %g) for these recipe batches: %s."):format(what, site.x, site.y, msg(products))
+  return trial
 end
 
 local function held(c, item)
@@ -126,7 +231,14 @@ function M.prepare(h, p, a)
     and (
       st.order.stage ~= "waiting"
       or st.order.parent
-      or not (act == "craft" or act == "fetch" or act == "belt" or act == "collect" or act == "line")
+      or not (
+        act == "craft"
+        or act == "fetch"
+        or act == "belt"
+        or act == "collect"
+        or act == "line"
+        or act == "row"
+      )
     )
   then
     return error_result("busy")
@@ -143,6 +255,8 @@ function M.prepare(h, p, a)
   if
     o.bots
     and act ~= "line"
+    and act ~= "row"
+    and act ~= "optimize"
     and act ~= "solar"
     and act ~= "steam"
     and act ~= "iron-plate"
@@ -155,16 +269,19 @@ function M.prepare(h, p, a)
     o.description = c and "Follow you between jobs." or "Join you empty-handed and follow you between jobs."
     return o, res
   end
-  if
+  if act == "optimize" then
+    res = optimize(h, p, o, a)
+  elseif
     act == "craft"
     or act == "fetch"
     or act == "belt"
     or act == "collect"
     or act == "line"
+    or act == "row"
     or act == "supply"
     or act == "refuel"
   then
-    if not S.simple(a.item) or not integer(a.count, 1, act == "line" and 6 or 500) then
+    if not S.simple(a.item) or not integer(a.count, 1, (act == "line" or act == "row") and 6 or 500) then
       return error_result("item")
     end
     o.item, o.count = a.item, a.count
@@ -187,6 +304,20 @@ function M.prepare(h, p, a)
         pos.y
       )
     elseif act == "line" then
+      if a.x ~= nil or a.y ~= nil then
+        if
+          not integer(a.x, -1000000, 1000000)
+          or not integer(a.y, -1000000, 1000000)
+          or math.abs(a.x - p.position.x) > 60
+          or math.abs(a.y - p.position.y) > 60
+        then
+          return error_result("line_range")
+        end
+      end
+      res = Lines.prepare(p, o, a, function(list)
+        return inspect(h, p, o, list)
+      end)
+    elseif act == "row" then
       if not S.recipe(p.force, a.item, "assembling-machine-1") then
         return error_result("line")
       end
@@ -263,19 +394,37 @@ function M.prepare(h, p, a)
   if res.error then
     return nil, res
   end
+  if act == "optimize" or o.line then
+    o.handcraft = false
+    o.exclude = o.line and o.line.target
+    o.source = storage.config.auto_supply ~= false and "factory" or nil
+    if act == "optimize" and o.build and not o.bots and a.mode ~= "hand" then
+      local gap = coverage(p, o)
+      if gap and not next(gap) then
+        o.bots, o.missing, o.build.mode = true, gap, "ghost"
+      end
+    end
+    res.robots = o.bots
+  end
   if o.build then
     local e = o.build.entities[1]
     o.description = o.description
       .. (" First placement (%g, %g). %s Needs %s."):format(
         e.x,
         e.y,
-        o.bots and "Blueprint with construction robots." or "By hand.",
+        o.bots and "Blueprint with construction robots." or "Walking build.",
         msg(o.need)
       )
     res.x, res.y = e.x, e.y
   end
   if not o.bots then
     local plan = S.plan(p, c, o)
+    if o.source == "factory" then
+      o.description = o.description .. " Use nearby chests, machine outputs and belts for parts."
+    end
+    if o.line and next(plan.missing) then
+      plan = manufacturing_plan(h, p, c, o, res) or plan
+    end
     o.missing = plan.missing
     res.pickup = plan.pickup
     if o.source == "fetch" then
@@ -284,7 +433,7 @@ function M.prepare(h, p, a)
     if next(plan.pickup) then
       o.description = o.description .. " Collect " .. msg(plan.pickup) .. "."
     end
-    if #plan.crafts > 0 then
+    if #plan.crafts > 0 and not o.fabricate then
       o.description = o.description .. " Handcraft unlocked parts."
     end
   end
@@ -392,6 +541,9 @@ function M.begin(h, p, o)
   if s.order and s.order ~= o.previous then
     return "The job changed. Please ask again."
   end
+  if o.line and not Lines.valid(p, o) then
+    return "The supply or power connection changed. Please ask again."
+  end
   if not live() then
     h.spawn_ai_engineer({
       id = "main",
@@ -419,6 +571,7 @@ function M.begin(h, p, o)
   o.parent, o.previous = s.order, nil
   s.order = o
   o.stage = "preparing"
+  o.started_at = game.tick
   return "Starting " .. o.action .. "."
 end
 
@@ -441,6 +594,34 @@ local function advance(h, p, s, a, c, say)
   if not o then
     return follow(a, s)
   end
+  if o.stage == "testing" then
+    local report = Lines.verify(p, o, say)
+    if report then
+      return finish(a, s, report, say)
+    end
+    return
+  end
+  if o.stage == "workshop" then
+    local job = B.get_job(o.job)
+    if job and job.state == "running" then
+      return
+    end
+    local site = o.station_site
+    local e = p.surface.find_entity(site.n, { site.x, site.y })
+    if
+      not job
+      or job.state ~= "done"
+      or job.placed ~= 1
+      or not e
+      or e.force ~= p.force
+      or not B.is_ai_built(e)
+    then
+      return finish(a, s, "Workshop construction interrupted. Check the site.", say)
+    end
+    storage.companion_workshop = e
+    o.station, o.job, o.stage = e, nil, "preparing"
+    return
+  end
   if o.job then
     local job = B.get_job(o.job)
     if job and job.state == "running" then
@@ -454,9 +635,20 @@ local function advance(h, p, s, a, c, say)
     if not job or job.state ~= "done" then
       return finish(a, s, "Construction stopped. Check the site, access and inventory.", say)
     end
+    if o.line then
+      if o.line.target and o.line.target.valid then
+        o.line.machines[1].before = o.line.target.products_finished
+      end
+      o.job, o.stage, o.test_start = nil, "testing", game.tick
+      say(
+        o.bots and "Blueprint placed. Waiting for construction robots and actual output."
+          or "Construction complete. Checking power, feeds and output."
+      )
+      return
+    end
     local report = o.bots and "Blueprint placed. Robots handle construction."
       or "Finished building " .. o.action .. "."
-    if o.action == "line" then
+    if o.action == "row" or o.action == "line" then
       report = report .. " Supply the west chests and connect power. Collect " .. o.item .. " on the east."
       if not o.bots then
         storage.companion_outputs = storage.companion_outputs or {}
@@ -515,12 +707,16 @@ local function advance(h, p, s, a, c, say)
         kind = "mate_pickup",
         mate = true,
         item = item,
+        initial = held(c, item),
         target = held(c, item) + plan.pickup[item],
         source = o.source,
+        reserve = o.reserve,
+        station = o.station,
+        exclude = o.exclude,
         center = o.center,
         radius = o.radius,
         skip = {},
-        deadline = game.tick + 3600,
+        deadline = game.tick + (o.source == "factory" and 14400 or 3600),
       })
       return
     end
@@ -538,6 +734,32 @@ local function advance(h, p, s, a, c, say)
       return
     end
     local task = plan.crafts[1]
+    if task and o.fabricate then
+      if not o.station then
+        if not Lines.valid(p, o) then
+          return finish(a, s, "The approved connections changed. Please ask again.", say)
+        end
+        local workshop = { action = "line", surface = o.surface }
+        if inspect(h, p, workshop, { o.station_site }).error then
+          return finish(a, s, "Workshop site changed.", say)
+        end
+        local result = h.build(workshop.build)
+        if not result.accepted then
+          return finish(a, s, "Workshop placement rejected.", say)
+        end
+        B.get_job(result.job).teammate = true
+        o.job, o.stage = result.job, "workshop"
+        return say("Building the powered parts assembler.")
+      end
+      if o.last_recipe ~= task.recipe then
+        o.last_recipe = task.recipe
+        say("Manufacturing " .. task.recipe .. " in the parts assembler.")
+      end
+      task.kind, task.station, task.mate, task.deadline = "mate_manufacture", o.station, true, game.tick + 10800
+      o.stage = "manufacturing"
+      A.enqueue("main", task)
+      return
+    end
     if task then
       if o.stage ~= "crafting" then
         say("Crafting the parts.")
@@ -553,7 +775,7 @@ local function advance(h, p, s, a, c, say)
       kind = "mate_delivery",
       mate = true,
       destination = o.destination,
-      action = o.action,
+      action = o.action == "optimize" and "refuel" or o.action,
       item = o.item,
       count = o.count,
       deadline = game.tick + 3600,
@@ -563,7 +785,14 @@ local function advance(h, p, s, a, c, say)
   if not o.build then
     return finish(a, s, "Done. Carrying " .. held(c, o.item) .. " " .. o.item .. ".", say)
   end
-  if o.action == "line" and not S.recipe(p.force, o.item, "assembling-machine-1") then
+  if o.line and not Lines.valid(p, o) then
+    return finish(a, s, "The source or power connection changed. Please ask again.", say)
+  end
+  if
+    not o.line
+    and (o.action == "line" or o.action == "row")
+    and not S.recipe(p.force, o.item, "assembling-machine-1")
+  then
     return finish(a, s, "The recipe is no longer available.", say)
   end
   if o.blocked then
@@ -585,6 +814,9 @@ local function advance(h, p, s, a, c, say)
   end
   o.stage, o.job = "building", result.job
   B.get_job(o.job).teammate = true
+  if o.line then
+    Lines.start_job(o, B.get_job(o.job))
+  end
   say(o.bots and "Sending the blueprint to construction robots." or "Walking to the site and building by hand.")
 end
 
@@ -601,6 +833,25 @@ function M.tick(h, p, say)
   end
 end
 
+function M.progress(p, proposal)
+  local s = state()
+  if s and s.owner == p.index and s.order then
+    local c = live()
+    if not c or c.surface ~= p.surface or c.force ~= p.force then
+      return {
+        title = "Work paused",
+        phase = "Waiting for engineer",
+        detail = "Return to the same surface and force.",
+        path = "",
+        blocked = true,
+      }
+    end
+    return Progress.describe(s.order, c, storage.agents.main, false)
+  end
+  if proposal then
+    return Progress.describe(proposal, nil, nil, true)
+  end
+end
 function M.status()
   local s, c = state(), live()
   if not c then
@@ -617,11 +868,49 @@ end
 function M.supplies(p, items)
   return S.supplies(p, live(), items)
 end
+function M.floor(p, items)
+  local choices, n, boiler = Opportunities.scan(p)
+  local result =
+    { machines = n, dry_boiler = boiler ~= nil, stock = S.stock(p, items), repairs = {}, networks = {} }
+  for i = 1, math.min(12, #choices) do
+    local goal = choices[i]
+    local inputs = {}
+    for _, v in ipairs(goal.inputs) do
+      inputs[v.name] = v.amount
+    end
+    local e = goal.entity
+    result.repairs[i] = {
+      product = goal.item,
+      x = e.position.x,
+      y = e.position.y,
+      has_output_arm = goal.outlet,
+      has_grid = e.electric_network_id ~= nil,
+      inputs = inputs,
+    }
+  end
+  for _, network in pairs(p.surface.find_logistic_networks_by_construction_area(p.position, p.force)) do
+    local stock = {}
+    for _, item in ipairs(items) do
+      if S.simple(item) then
+        stock[item] = network.get_item_count({ name = item, quality = "normal" })
+      end
+    end
+    result.networks[#result.networks + 1] = {
+      construction = network.all_construction_robots,
+      available = network.available_construction_robots,
+      logistics = network.all_logistic_robots,
+      stock = stock,
+    }
+  end
+  return result
+end
 function M.snapshot()
   local st = state()
   local o = st and st.order
   return {
     available = live() ~= nil,
+    connected_lines = true,
+    autonomous = true,
     action = o and o.action,
     stage = o and o.stage,
     missing = o and o.stage == "waiting" and o.missing,

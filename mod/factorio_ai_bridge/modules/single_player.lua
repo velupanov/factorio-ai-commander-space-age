@@ -1,13 +1,40 @@
 -- The network session, voice requests and unapproved proposals are never saved.
+local Preview = require("modules.plan_preview")
 local UI = require("modules.companion_ui")
+local Materials = require("modules.materials")
 local Work = require("modules.teammate")
 local M = {}
 local port, session, owner, pending, last, queue, next_audit
-local handlers, listening, read_aloud, speech, last_poll
+local handlers, listening, read_aloud, speech, last_poll, thinking
 local CHUNK = 48000
 local function active()
   return owner and not game.is_multiplayer() and game.get_player(owner)
 end
+-- Keep approval a local exact command, including when a player uses Cyrillic.
+-- The game string library only folds ASCII by default.
+local commands_ru = {
+  ["одобряю"] = "approve",
+  ["одобрить"] = "approve",
+  ["подтверждаю"] = "approve",
+  ["подтвердить"] = "approve",
+  ["отмена"] = "cancel",
+  ["отменить"] = "cancel",
+  ["стоп"] = "stop",
+  ["стой"] = "stop",
+  ["очистить"] = "clear",
+  ["дать недостающее"] = "give missing",
+}
+local function command(text)
+  local folded = text:lower():gsub("[\208][\144-\175]", function(ch)
+    local n = ch:byte(2)
+    if n < 160 then
+      return string.char(208, n + 32)
+    end
+    return string.char(209, n - 32)
+  end)
+  return commands_ru[folded] or folded:gsub("^дать ", "give ")
+end
+
 local function say(p, text)
   UI.say(p, text)
   if read_aloud and session and p.index == owner then
@@ -18,20 +45,36 @@ local function refresh(p)
   local linked = owner == p.index
   local online = linked and session and last_poll and game.tick - last_poll < 3600
   local status = not linked and "Offline" or online and "Connected" or "Waiting for relay"
+  if thinking and game.tick - thinking > 10800 then
+    thinking = nil
+  end
+  local work
+  if p.gui and p.gui.screen.fai_engineer_window then
+    work = Work.progress(p, linked and pending)
+  end
+  if linked and not pending then
+    if thinking then
+      status = status .. "   /   Waiting for Mac reply"
+    elseif #queue > 0 then
+      status = status .. "   /   Message queued"
+    end
+  end
   UI.refresh(p, {
+    work = work,
     linked = linked,
     online = online or false,
     read = read_aloud,
     listening = listening,
     status = status .. "   /   " .. Work.status(),
-    pending = linked and pending and ("Approve " .. pending.action .. " above? " .. math.ceil(
+    pending = linked and pending and ("Approve " .. pending.action .. "?    " .. math.ceil(
       (pending.expires - game.tick) / 60
     ) .. " s") or nil,
   })
 end
 local function reset(index)
+  Preview.clear()
   owner, queue, pending, session, last, port = index, {}, nil, nil, nil, nil
-  listening, read_aloud, speech, last_poll = nil, false, nil, nil
+  listening, read_aloud, speech, last_poll, thinking = nil, false, nil, nil, nil
 end
 local function link(p)
   reset(p.index)
@@ -46,6 +89,7 @@ local function approve(p)
     return
   end
   pending = nil
+  Preview.clear()
   local ok, text = pcall(Work.begin, handlers, p, o)
   if not ok then
     log("[Engineer] " .. tostring(text))
@@ -65,7 +109,9 @@ local function action(p, id, text)
     UI.clear(p)
   elseif id == "stop" then
     pending = nil
+    Preview.clear()
     queue = {}
+    thinking = nil
     say(p, Work.stop(p))
   elseif id == "give" then
     say(p, Work.give(p))
@@ -73,6 +119,7 @@ local function action(p, id, text)
     approve(p)
   elseif id == "cancel" then
     pending = nil
+    Preview.clear()
     say(p, "Proposal cancelled.")
   elseif id == "read" then
     read_aloud = not read_aloud
@@ -85,7 +132,7 @@ local function action(p, id, text)
       UI.say(p, "Enter up to 2000 bytes.")
       return false
     end
-    local cmd = text:lower()
+    local cmd = command(text)
     local name, n = cmd:match("^give ([%w%-_]+) (%d+)$")
     if cmd == "clear" then
       return action(p, "clear")
@@ -122,7 +169,7 @@ function M.chat(e)
     local text = e.message
     if text:lower():match("^[@!]ai ") then
       text = text:sub(5)
-    elseif not text:lower():match("^%s*approve%s*$") then
+    elseif command(text:match("^%s*(.-)%s*$")) ~= "approve" then
       return
     end
     action(active(), "send", text)
@@ -134,6 +181,9 @@ function M.tick()
   if game.is_multiplayer() then
     return
   end
+  if not pending and storage.companion_preview then
+    Preview.clear()
+  end
   if active() then
     pcall(helpers.recv_udp, owner)
   end
@@ -144,6 +194,7 @@ function M.tick()
     if p.index == owner then
       if pending and (game.tick >= pending.expires or p.surface.name ~= pending.surface) then
         pending = nil
+        Preview.clear()
         say(p, "Proposal expired.")
       end
       if listening and game.tick - listening.start > 1800 then
@@ -189,6 +240,9 @@ local function snapshot(player)
     "pipe",
     "transport-belt",
     "inserter",
+    "iron-chest",
+    "splitter",
+    "long-handed-inserter",
     "small-electric-pole",
     "stone-furnace",
   }) do
@@ -205,6 +259,14 @@ local function snapshot(player)
 end
 
 local errors = {
+  healthy = "No safe repair found nearby. Stand near a stalled assembler or specify which production line to expand.",
+  splitter = "Research Logistics for splitters or request just one row.",
+  line_range = "Choose a line anchor within 60 tiles.",
+  grid = "I need a nearby powered electric pole. Check generation and connect a pole within 64 tiles.",
+  route = "No safe route for all belts and power poles. Try a different site or clear a path near the source.",
+  feeds = "Missing nearby input sources.",
+  complex = "This chain needs more upstream machines. Build an intermediate line first.",
+  dense = "Too many nearby entities. Move to the edge of the factory.",
   robots = "The entire blueprint needs coverage from one network with construction robots.",
   conflict = "Placement blocked or already built. Choose another site.",
   busy = "I'm busy. Use Stop before replacing this order.",
@@ -221,9 +283,17 @@ local function propose(h, p, a)
     return { error = "pending" }
   end
   pending = nil
+  Preview.clear()
   local o, res = Work.prepare(h, p, a)
   if not o then
-    if errors[res.error] then
+    if res.feeds then
+      UI.say(
+        p,
+        "I need a belt, machine output or a stocked supply chest within 48 tiles for "
+          .. Materials.list(res.feeds)
+          .. "."
+      )
+    elseif errors[res.error] then
       UI.say(p, errors[res.error])
     end
     return res
@@ -231,6 +301,11 @@ local function propose(h, p, a)
   o.expires = game.tick + 7200
   o.previous = storage.companion_work and storage.companion_work.order
   pending = o
+  local ok, err = pcall(Preview.show, p, o)
+  if not ok then
+    Preview.clear()
+    log("[Engineer] Preview: " .. tostring(err))
+  end
   res.approval = true
   UI.say(p, o.description .. " Type approve or cancel within two game minutes.", "Order")
   refresh(p)
@@ -252,10 +327,13 @@ local function dispatch(h, p, r, id, source)
       if type(a.voice.draft) == "string" and #a.voice.draft > 0 and #a.voice.draft <= 2000 then
         UI.draft(p, a.voice.draft)
       else
-        UI.say(p, "No speech recognized. Check the Windows English speech pack and microphone.")
+        UI.say(p, "No speech recognized. Check the Windows desktop recognizer and microphone.")
       end
     end
     local event = table.remove(queue, 1)
+    if event and event.question then
+      thinking = game.tick
+    end
     if not event and game.tick >= next_audit and not pending then
       event = { alert = "audit" }
       next_audit = game.tick + 18000
@@ -271,9 +349,19 @@ local function dispatch(h, p, r, id, source)
     }
   end
   if cmd == "reply" then
+    thinking = nil
     assert(type(a.message) == "string" and #a.message <= 2000)
     say(p, a.message)
     return { sent = true }
+  end
+  if cmd == "factory_floor" then
+    assert(type(a.items) == "table" and #a.items <= 12)
+    return Work.floor(p, a.items)
+  end
+  if cmd == "preview_optimization" then
+    -- Read-only preflight. It cannot change the pending order or place ghosts.
+    local _, result = Work.prepare(h, p, { action = "optimize", item = a.item, mode = a.mode })
+    return result
   end
   if cmd == "propose" then
     return propose(h, p, a)

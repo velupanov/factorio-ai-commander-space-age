@@ -39,7 +39,7 @@ local function draw(p)
   if #lines == 0 then
     append(pane, {
       from = "Engineer",
-      message = "Try “follow me”, “check my power” or “craft iron-gear-wheel 5”. Review each job before approving.",
+      message = "Chat in your language. Try “optimize”, “follow me” or “build a gear line”. Review each job before approving.",
     })
   end
   for _, row in ipairs(lines) do
@@ -80,6 +80,52 @@ function UI.draft(p, text)
   box.text = box.text == "" and text or box.text .. " " .. text
   box.focus()
 end
+local function activity(w, width)
+  local card = w.add({
+    type = "frame",
+    name = "activity",
+    direction = "vertical",
+    style = "inside_shallow_frame_with_padding_and_vertical_spacing",
+  })
+  card.style.horizontally_stretchable = true
+  local header = card.add({ type = "flow", direction = "horizontal", name = "heading" })
+  header.style.horizontally_stretchable = true
+  local goal = header.add({ type = "label", name = "goal", caption = "" })
+  goal.style.font = "default-bold"
+  goal.style.font_color = { 1, 0.82, 0.47 }
+  goal.style.horizontally_stretchable = true
+  header.add({ type = "label", name = "timer", caption = "" }).style.font_color = { 0.75, 0.78, 0.8 }
+  local phase = card.add({ type = "label", name = "phase", caption = "" })
+  phase.style.font = "default-bold"
+  local gauge = card.add({ type = "progressbar", name = "gauge", value = 0 })
+  gauge.style.horizontally_stretchable = true
+  gauge.style.height = 8
+  local detail = wrap(card, "detail", width - 65)
+  detail.style.maximal_height = 46
+  card.add({ type = "label", name = "up_next", caption = "" }).style.font_color = { 0.76, 0.8, 0.84 }
+  card.visible = false
+end
+local function show_activity(w, job)
+  local card = w.activity
+  card.visible = job ~= nil
+  if not job then
+    return
+  end
+  card.heading.goal.caption = job.title
+  card.heading.timer.caption = job.elapsed or ""
+  card.phase.caption = job.phase
+  card.phase.style.font_color = job.blocked and { 1, 0.6, 0.32 } or { 0.4, 0.9, 1 }
+  card.gauge.visible = job.ratio ~= nil
+  if job.ratio then
+    card.gauge.value = job.ratio
+  end
+  card.detail.caption = job.detail
+  card.detail.tooltip = job.detail
+  card.detail.visible = job.detail ~= ""
+  card.up_next.caption = job.path
+  card.up_next.visible = job.path ~= ""
+end
+
 function UI.refresh(p, state)
   if not p.gui then
     return
@@ -91,7 +137,16 @@ function UI.refresh(p, state)
   if not w then
     return
   end
+  -- A window serialized in an older save lacks the activity card.
+  if not w.activity then
+    UI.open(p)
+    w = window(p)
+  end
   w.status.caption = state.status
+  show_activity(w, state.work)
+  local screen = math.floor(p.display_resolution.height / p.display_scale)
+  local space = screen - 300 - (state.work and 140 or 0) - (state.pending and 65 or 0)
+  w.messages.style.height = math.max(76, math.min(330, space))
   w.actions.visible = state.pending ~= nil
   w.review.visible = state.pending ~= nil
   if state.pending then
@@ -108,8 +163,14 @@ function UI.open(p)
     return
   end
   local w = window(p)
+  local draft
+  if w and not w.activity then
+    draft = w.compose.fai_chat_input.text
+    w.destroy()
+    w = nil
+  end
   if not w then
-    local width = math.max(440, math.min(580, math.floor(p.display_resolution.width / p.display_scale) - 60))
+    local width = math.max(440, math.min(536, math.floor(p.display_resolution.width / p.display_scale) - 40))
     local height = math.max(105, math.min(370, math.floor(p.display_resolution.height / p.display_scale) - 370))
     w = p.gui.screen.add({ type = "frame", name = root, direction = "vertical" })
     w.style.width = width
@@ -122,6 +183,7 @@ function UI.open(p)
     grip.drag_target = w
     button(title, "close", "Close", "Keep working in the background")
     w.add({ type = "label", name = "status", caption = "Ready" }).style.font_color = { 0.65, 0.85, 0.65 }
+    activity(w, width)
     local pane = w.add({
       type = "scroll-pane",
       name = "messages",
@@ -154,7 +216,12 @@ function UI.open(p)
     button(options, "read", "Voice off", "Toggle spoken replies on Windows")
     button(options, "clear", "Clear", "Erase this chat and cancel pending proposals. Approved work continues.")
     button(options, "link", "Link", "Connect or disconnect the local relay")
-    w.force_auto_center()
+    w.auto_center = false
+    -- Screen locations are physical pixels. Leave room for the top toolbar.
+    w.location = { x = math.floor(12 * p.display_scale), y = math.floor(52 * p.display_scale) }
+    if draft then
+      box.text = draft
+    end
     draw(p)
   end
   w.compose.fai_chat_input.focus()

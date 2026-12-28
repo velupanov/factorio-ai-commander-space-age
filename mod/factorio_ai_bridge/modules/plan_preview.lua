@@ -1,0 +1,87 @@
+-- Show the exact local proposal on the ground, without placing any ghosts.
+local P = {}
+function P.clear()
+  if not storage.companion_preview then
+    return
+  end
+  for _, drawing in ipairs(storage.companion_preview) do
+    if drawing.valid then
+      drawing.destroy()
+    end
+  end
+  storage.companion_preview = nil
+end
+
+function P.show(p, o)
+  P.clear()
+  if not o.line then
+    return
+  end
+  local list = {}
+  storage.companion_preview = list
+  local function add(draw, opts)
+    opts.surface = p.surface
+    opts.time_to_live = 7200
+    list[#list + 1] = draw(opts)
+  end
+  local belt, power, machine, output = { 0.3, 0.8, 1 }, { 1, 0.8, 0.22 }, { 0.5, 1, 0.47 }, { 1, 0.55, 0.23 }
+  local function box(x, y, half, color)
+    add(rendering.draw_rectangle, {
+      color = color,
+      width = 3,
+      filled = false,
+      left_top = { x - half, y - half },
+      right_bottom = {
+        x + half,
+        y + half,
+      },
+    })
+  end
+  local function label(pos, text, color)
+    add(rendering.draw_text, {
+      target = { pos.x, pos.y - 0.8 },
+      color = color,
+      scale = 1.2,
+      alignment = "center",
+      use_rich_text = false,
+      text = text,
+    })
+  end
+  for _, span in ipairs(o.line.links) do
+    add(rendering.draw_line, { from = span[1], to = span[2], width = 3, color = power })
+  end
+  for _, e in ipairs(o.build.entities) do
+    if e.n == "small-electric-pole" then
+      box(e.x, e.y, 0.31, power)
+    elseif e.n == "iron-chest" then
+      box(e.x, e.y, 0.45, output)
+      label(e, "Output", output)
+    elseif e.r or e.n == "stone-furnace" then
+      box(e.x, e.y, e.r and 1.45 or 0.95, machine)
+      label(e, e.r or e.n, machine)
+    elseif e.n == "transport-belt" then
+      local dir = ({ [0] = { 0, -1 }, [4] = { 1, 0 }, [8] = { 0, 1 }, [12] = { -1, 0 } })[e.d]
+      add(
+        rendering.draw_line,
+        { from = { e.x, e.y }, to = { e.x + dir[1] * 0.92, e.y + dir[2] * 0.92 }, color = belt, width = 6 }
+      )
+    else
+      box(e.x, e.y, 0.36, belt)
+    end
+  end
+  for _, tap in ipairs(o.line.taps) do
+    local pos = tap.entity.position
+    box(pos.x, pos.y, 0.5, belt)
+    label(pos, tap.item, belt)
+  end
+  if o.line.target then
+    box(o.line.x, o.line.y, o.line.burner and 1.02 or 1.52, machine)
+    label(o.line.target.position, "Repair " .. o.item, machine)
+  end
+  if o.station_site then
+    local pos = o.station_site
+    box(pos.x, pos.y, 1.45, machine)
+    label(pos, "Parts workshop", machine)
+  end
+end
+return P

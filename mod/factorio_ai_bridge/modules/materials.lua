@@ -1,5 +1,6 @@
 -- A bill of materials is a plan. Only step() and handover() move real items.
 local util = require("modules.util")
+local Scanner = require("modules.scanner")
 local M = {}
 local function spec(item)
   return { name = item, quality = "normal" }
@@ -37,7 +38,10 @@ function M.recipe(force, name, machine)
 end
 
 local function inventory(e, source)
-  if source == "collect" and e.type ~= "container" then
+  if
+    (source == "collect" and e.type ~= "container")
+    or (source == "factory" and (e.type == "assembling-machine" or e.type == "furnace"))
+  then
     return e.get_output_inventory()
   end
   if e.type == "logistic-container" then
@@ -49,7 +53,12 @@ local function inventory(e, source)
   return e.get_inventory(defines.inventory.chest)
 end
 
+function M.chest(e)
+  return inventory(e, "fetch")
+end
+
 local types = {
+  factory = { "container", "logistic-container", "assembling-machine", "furnace", "transport-belt" },
   fetch = { "container", "logistic-container" },
   belt = { "transport-belt" },
   collect = { "assembling-machine", "furnace", "mining-drill" },
@@ -60,8 +69,26 @@ local function nearby(p, order, source)
     radius = order.radius,
     force = p.force,
     type = types[source],
-    limit = source == "belt" and 1024 or 256,
+    limit = source == "factory" and 4096 or source == "belt" and 1024 or 256,
   })
+  if source == "factory" then
+    local zones = Scanner.read_map_tags({ surface = p.surface.name }).no_ai
+    local eligible = {}
+    for _, e in ipairs(sites) do
+      local skip = e == order.exclude or e == order.station
+      for _, zone in ipairs(zones) do
+        local b = zone.box
+        if e.position.x >= b[1] and e.position.x < b[3] and e.position.y >= b[2] and e.position.y < b[4] then
+          skip = true
+          break
+        end
+      end
+      if not skip then
+        eligible[#eligible + 1] = e
+      end
+    end
+    sites = eligible
+  end
   if source == "collect" then
     for id, e in pairs(storage.companion_outputs or {}) do
       if not e.valid then
@@ -89,14 +116,19 @@ local function nearby(p, order, source)
 end
 
 local function total(e, source, item)
-  if source == "belt" then
+  if source == "belt" or e.type == "transport-belt" then
     return amount(e.get_transport_line(1), item) + amount(e.get_transport_line(2), item)
   end
   return amount(inventory(e, source), item)
 end
 
+local function available(e, order, item)
+  local keep = order.reserve and order.reserve[e.unit_number]
+  return math.max(0, total(e, order.source, item) - (keep and keep[item] or 0))
+end
+
 -- Reserve every item once, including intermediate products shared between recipes.
-function M.plan(p, c, order)
+local function plan_for(p, c, order, direct_only)
   local inv = c and c.get_main_inventory()
   local sites = order.source and nearby(p, order, order.source) or {}
   local plan = { missing = {}, pickup = {}, crafts = {}, direct = {} }
@@ -116,7 +148,7 @@ function M.plan(p, c, order)
       if not crates[name] then
         local count = 0
         for _, e in ipairs(sites) do
-          count = count + total(e, order.source, name)
+          count = count + available(e, order, name)
         end
         crates[name] = count
       end
@@ -129,8 +161,9 @@ function M.plan(p, c, order)
     if n <= 0 then
       return
     end
-    local r, yield = M.recipe(p.force, name, "character")
-    if r and order.handcraft and not path[name] then
+    local machine = order.fabricate and "assembling-machine-1" or "character"
+    local r, yield = M.recipe(p.force, name, machine)
+    if not direct_only and r and (order.fabricate or order.handcraft) and not path[name] then
       local count = math.ceil(n / yield)
       path[name] = true
       for _, ing in ipairs(r.ingredients) do
@@ -143,6 +176,12 @@ function M.plan(p, c, order)
       plan.missing[name] = (plan.missing[name] or 0) + n
     end
   end
+  -- Never try to bootstrap an assembler from itself.
+  if not direct_only and order.station_site and not order.station then
+    path["assembling-machine-1"] = true
+    need("assembling-machine-1", 1, false)
+    path["assembling-machine-1"] = nil
+  end
   for _, name in ipairs(util.sorted_keys(order.need)) do
     local gap = order.need[name] - amount(inv, name)
     if gap > 0 then
@@ -151,6 +190,16 @@ function M.plan(p, c, order)
     need(name, order.need[name], order.action == "craft")
   end
   return plan
+end
+
+function M.plan(p, c, order)
+  if order.station_site and not order.station then
+    local ready = plan_for(p, c, order, true)
+    if not next(ready.missing) then
+      return ready
+    end
+  end
+  return plan_for(p, c, order, false)
 end
 
 local function move(from, into, item, n, belt)
@@ -177,6 +226,21 @@ local function move(from, into, item, n, belt)
     end
   end
   return placed
+end
+
+function M.stock(p, items)
+  local grouped = { chests = {}, belts = {}, outputs = {} }
+  for _, e in ipairs(nearby(p, { center = p.position, radius = 48 }, "factory")) do
+    local bucket = e.type == "transport-belt" and grouped.belts
+      or (e.type == "assembling-machine" or e.type == "furnace") and grouped.outputs
+      or grouped.chests
+    for _, item in ipairs(items) do
+      if M.simple(item) then
+        bucket[item] = (bucket[item] or 0) + total(e, "factory", item)
+      end
+    end
+  end
+  return grouped
 end
 
 function M.supplies(p, c, items)
@@ -293,7 +357,7 @@ function M.step(a, t, go)
   if not e or not e.valid or c.surface ~= e.surface or e.force ~= c.force then
     t.site, t.walking = nil, nil
     for _, v in ipairs(nearby(c, t, t.source)) do
-      if not t.skip[v.unit_number] and total(v, t.source, t.item) > 0 then
+      if not t.skip[v.unit_number] and available(v, t, t.item) > 0 then
         e, t.site = v, v
         break
       end
@@ -313,15 +377,81 @@ function M.step(a, t, go)
     return "running"
   end
   t.walking = nil
-  if t.source == "belt" then
+  if t.source == "belt" or e.type == "transport-belt" then
+    local take = math.min(left, available(e, t, t.item))
     for i = 1, 2 do
-      left = left - move(e.get_transport_line(i), inv, t.item, left, true)
+      local n = move(e.get_transport_line(i), inv, t.item, take, true)
+      left, take = left - n, take - n
     end
   else
-    left = left - move(inventory(e, t.source), inv, t.item, left)
+    left = left - move(inventory(e, t.source), inv, t.item, math.min(left, available(e, t, t.item)))
   end
   t.site = nil
   return left <= 0 and "done" or "running"
+end
+
+-- Manufacture construction parts in a dedicated assembler. Work within reach,
+-- transfer actual ingredients, and wait for the machine's own production.
+function M.fabricate(a, t, go)
+  local c, e = a.entity, t.station
+  if not e or not e.valid or c.surface ~= e.surface or c.force ~= e.force then
+    return "failed", "workshop lost"
+  end
+  if game.tick > t.deadline then
+    return "failed", "assembly timed out, check workshop power"
+  end
+  if util.dist(c.position, e.position) > c.reach_distance - 0.5 then
+    if go(a, t, e.position, math.max(1, c.reach_distance - 1)) == "failed" then
+      return "failed", "workshop unreachable"
+    end
+    return "running"
+  end
+  local inv = c.get_main_inventory()
+  local input = e.get_inventory(defines.inventory.crafter_input)
+  local output = e.get_output_inventory()
+  if not t.loaded then
+    if not input.is_empty() or not output.is_empty() or e.is_crafting() or e.get_recipe() then
+      return "failed", "workshop changed"
+    end
+    local r, yield = M.recipe(c.force, t.recipe, "assembling-machine-1")
+    if not r then
+      return "failed", "workshop recipe locked"
+    end
+    local n = math.min(10, t.count)
+    for _, i in pairs(r.ingredients) do
+      n = math.min(
+        n,
+        math.floor(amount(inv, i.name) / i.amount),
+        math.floor(prototypes.item[i.name].stack_size / i.amount)
+      )
+    end
+    if n < 1 then
+      return "failed", "workshop ingredients missing"
+    end
+    e.set_recipe(t.recipe)
+    if not e.get_recipe() or e.get_recipe().name ~= t.recipe then
+      return "failed", "workshop recipe rejected"
+    end
+    input = e.get_inventory(defines.inventory.crafter_input)
+    for _, i in pairs(r.ingredients) do
+      local count = i.amount * n
+      if move(inv, input, i.name, count) ~= count then
+        return "failed", "workshop could not accept inputs"
+      end
+    end
+    t.loaded = n * yield
+    t.batch = t.loaded
+    return "running"
+  end
+  if not e.get_recipe() or e.get_recipe().name ~= t.recipe then
+    return "failed", "workshop recipe changed"
+  end
+  t.loaded = t.loaded - move(output, inv, t.recipe, t.loaded)
+  if t.loaded <= 0 and not e.is_crafting() and input.is_empty() and output.is_empty() then
+    e.set_recipe(nil)
+    return "done"
+  end
+  return "running"
 end
 
 function M.list(items)

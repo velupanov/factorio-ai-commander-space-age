@@ -116,6 +116,10 @@ function M.smoke()
   local w = assert(desktop.gui.screen.fai_engineer_window)
   local field = w.compose.fai_chat_input
   assert(field.focused)
+  assert(w.location.x == 12 and w.location.y == 52 and not w.auto_center and not w.activity.visible)
+  w.location = { x = 99, y = 131 }
+  refresh(desktop)
+  assert(w.location.x == 99 and w.location.y == 131)
   field.text = "hello"
   click(field, defines.events.on_gui_confirmed)
   assert(field.text == "" and w.messages.scrolled)
@@ -124,6 +128,14 @@ function M.smoke()
   session = poll.session
   assert(send("poll", {}, true).event.question == "hello")
   assert(not send("poll").event)
+  field.text = "Оптимизируй моё производство"
+  click(field, defines.events.on_gui_confirmed)
+  local request = send("poll")
+  assert(
+    request.event.question == "Оптимизируй моё производство"
+      and request.context.teammate.autonomous
+  )
+  assert(send("reply", { message = "Проверяю производство." }).sent)
   assert(send("power").budget.use_w >= 0)
   assert(send("audit").machines >= 0)
   assert(send("production", { items = { "iron-plate" } })["iron-plate"])
@@ -133,6 +145,7 @@ function M.smoke()
   assert(send("build") == false)
   assert(send("propose", { action = "spawn" }).approval == true)
   assert(w.actions.visible)
+  assert(w.activity.visible and w.activity.phase.caption == "Awaiting approval")
   click(w.compose.fai_chat_mic)
   local listen = assert(send("poll").listen)
   assert(not send("poll", { voice = { id = listen, draft = "approve" } }).event)
@@ -141,14 +154,18 @@ function M.smoke()
   cmd("approve", "wrong")
   assert(#send("engineers") == 0)
   assert(send("approve") == false)
+  local before = pending
+  assert(send("factory_floor", { items = { "iron-plate" } }).stock)
+  assert(not send("preview_optimization", { action = "stop" }).approval and before == pending)
   assert(send("propose", { action = "follow" }).error == "pending")
   click(w.actions.fai_chat_approve)
-  assert(not w.actions.visible)
+  assert(not w.actions.visible and not w.activity.visible)
   assert(#send("engineers") == 1)
   local c = A.entity_of("main")
   assert(c and c.get_main_inventory().is_empty())
   assert(send("propose", { action = "follow" }).approval)
-  cmd("ask", "approve")
+  cmd("ask", "ОДОБРЯЮ")
+  assert(pending == nil and not send("poll").event)
   cmd("approve")
   assert(send("engineers")[1].queue == 1)
   local e = { action = "solar", entities = { { n = "solar-panel", x = 12.5, y = 12.5 } } }
@@ -264,10 +281,15 @@ function M.smoke()
   end
   assert(c.get_item_count("iron-plate") == 4 and chest.get_item_count("iron-plate") == 0)
   assert(storage.companion_work.order.stage == "waiting")
+  refresh(desktop)
+  assert(w.activity.visible and w.activity.phase.caption:find("Waiting for supplies"))
+  assert(w.activity.detail.caption:find("2 iron%-plate") and w.activity.up_next.caption:find("Handcraft"))
   action(desktop, "give")
   assert(human.get_item_count("iron-plate") == 0 and c.get_item_count("iron-plate") == 6)
   step()
   assert(c.crafting_queue_size > 0)
+  refresh(desktop)
+  assert(w.activity.gauge.visible and w.activity.gauge.value >= 0 and w.activity.phase.caption:find("Step 2 of 2"))
   assert(send("propose", { action = "stop" }).approval)
   cmd("cancel")
   for i = 1, 85 do
@@ -278,8 +300,14 @@ function M.smoke()
   assert(field.text == "")
   click(desktop.gui.top.fai_chat_toggle)
   assert(not desktop.gui.screen.fai_engineer_window)
+  desktop.display_scale = 1.5
   cmd("chat")
-  assert(desktop.gui.screen.fai_engineer_window)
+  local reopened = assert(desktop.gui.screen.fai_engineer_window)
+  assert(reopened.location.x == 18 and reopened.location.y == 78 and reopened.activity.visible)
+  reopened.compose.fai_chat_input.text = "черновик"
+  reopened.activity = nil -- simulate reopening a window saved by 0.3.0
+  refresh(desktop)
+  assert(desktop.gui.screen.fai_engineer_window.compose.fai_chat_input.text == "черновик")
   assert(#storage.companion_history[1] == 0 and not pending)
   assert(send("reply", { message = "stale" }).relink)
   session = send("poll").session
@@ -289,6 +317,7 @@ function M.smoke()
   log("COMMANDER_SMOKE_OK")
 end
 
+-- INSERT_LINES
 real_script.on_nth_tick(5, function()
   local s = _G.game.surfaces[1]
   desktop.index, desktop.name, desktop.position = 1, "Alice", { x = 0, y = 0 }
@@ -299,17 +328,33 @@ real_script.on_nth_tick(5, function()
   local c = A.entity_of("main")
   local phase = storage.test_phase
   local say = function(text)
+    storage.last_report = text
     log(text)
   end
   Work.tick(handlers, desktop, say)
+  if phase == "optimized" then
+    assert(c.crafting_queue_size == 0)
+  end
   if storage.companion_work and storage.companion_work.order then
+    local progress = assert(Work.progress(desktop))
+    assert(progress.phase and progress.title and progress.elapsed and progress.path)
+    if progress.ratio then
+      assert(progress.ratio >= 0 and progress.ratio <= 1)
+    end
+    storage.stages = storage.stages or {}
+    if progress.ratio and progress.ratio > 0 and progress.ratio < 1 then
+      storage.stages[storage.companion_work.order.stage] = true
+    end
+    if progress.phase:find("Robot construction") then
+      storage.stages.robots = true
+    end
     return
   end
   if phase == "craft" then
     assert(c.get_item_count("iron-gear-wheel") == 3)
     assert(c.get_item_count("iron-plate") == 0)
     local o, r =
-      Work.prepare(handlers, desktop, { action = "line", item = "iron-gear-wheel", count = 1, x = 14, y = 7 })
+      Work.prepare(handlers, desktop, { action = "row", item = "iron-gear-wheel", count = 1, x = 14, y = 7 })
     assert(o, api.table_to_json(r))
     assert(r.need["inserter"] == 2)
     for k, n in pairs(r.need) do
@@ -380,10 +425,12 @@ real_script.on_nth_tick(5, function()
       else
         Work.stop(desktop)
         assert(not storage.agents.main.task and #storage.agents.main.tasks == 0)
-        storage.test_phase = "done"
         log("TEAMMATE_LINE_OK")
+        stage_factory(s, c)
       end
     end
+  elseif phase ~= "done" then
+    test_lines(s, c, phase)
   end
 end)
 return M

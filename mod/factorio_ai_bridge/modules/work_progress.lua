@@ -1,0 +1,153 @@
+-- Progress is measured within the named step. Walking time, belt transit and
+-- other players' inventories make a whole-project ETA unreliable.
+local S = require("modules.materials")
+local B = require("modules.builder")
+local P = {}
+local labels = {
+  line = "Build a line",
+  row = "Build a row",
+  optimize = "Optimize production",
+  solar = "Build solar field",
+  steam = "Build steam power",
+  ["iron-plate"] = "Smelt iron",
+  ["copper-plate"] = "Smelt copper",
+  refuel = "Refuel",
+  supply = "Supply",
+  fetch = "Fetch",
+  collect = "Collect",
+  belt = "Pick up from belts",
+  craft = "Handcraft",
+  spawn = "Join",
+  follow = "Follow",
+  stop = "Stop",
+}
+local function title(o)
+  local name = labels[o.action] or o.action
+  if o.destination and o.item == "coal" and o.action == "optimize" then
+    name = "Refuel boiler"
+  end
+  return name .. (o.item and "   /   " .. o.item or "")
+end
+local function steps(o)
+  if not o.need then
+    return { "Join" }
+  end
+  if o.bots then
+    if o.line then
+      return { "Send blueprint", "Robot construction", "Verify production" }
+    end
+    return { "Send blueprint" }
+  end
+  local list = { "Gather" }
+  if o.fabricate then
+    list[#list + 1] = "Make parts"
+  end
+  if o.build then
+    list[#list + 1] = "Build"
+    if o.line then
+      list[#list + 1] = "Verify production"
+    end
+  elseif o.destination then
+    list[#list + 1] = "Deliver"
+  elseif o.action == "craft" then
+    list[#list + 1] = "Handcraft"
+  end
+  return list
+end
+local function at(pos)
+  return pos and (" at (%g, %g)"):format(pos.x, pos.y) or ""
+end
+local function count(r, n, total, label)
+  if not total or total <= 0 then
+    return
+  end
+  n = math.min(total, math.max(0, n))
+  r.ratio = n / total
+  r.detail = ("%d / %d %s"):format(n, total, label)
+end
+
+function P.describe(o, c, a, pending)
+  local list = steps(o)
+  local r = { title = title(o), path = table.concat(list, "  >  "), detail = "" }
+  if pending then
+    r.phase = "Awaiting approval"
+    r.detail = o.build and (#o.build.entities .. " planned placements") or "Ready for review"
+    if next(o.missing or {}) then
+      r.detail = "Missing  " .. S.list(o.missing)
+    end
+    return r
+  end
+  if o.started_at then
+    local sec = math.max(0, math.floor((game.tick - o.started_at) / 60))
+    r.elapsed = ("%dm %02ds"):format(math.floor(sec / 60), sec % 60)
+  end
+  local t = a and (a.task or a.tasks[1]) or {}
+  local stage = o.stage
+  local step = 1
+  local inv = c and c.get_main_inventory()
+  if stage == "waiting" then
+    r.blocked = true
+    r.detail = "Need  " .. S.list(o.missing or {}) .. "    /    Checking every 5s"
+  elseif stage == "collecting" and t.kind == "mate_pickup" then
+    local start = t.initial or 0
+    local target = t.site and t.site.valid and t.site.position
+    count(r, S.amount(inv, t.item) - start, t.target - start, t.item .. at(target))
+  elseif stage == "workshop" or stage == "building" then
+    step = stage == "workshop" and 2 or o.bots and 1 or #list - (o.line and 1 or 0)
+    local job = B.get_job(o.job)
+    if job then
+      local active = t.idx and job.entities[t.idx]
+      local label = o.bots and "blueprint placements" or stage == "workshop" and "parts assembler" or "placed"
+      if active then
+        label = label .. "    /    " .. active.name .. at(active.pos)
+      end
+      count(r, job.placed or 0, #job.entities, label)
+    end
+  elseif stage == "manufacturing" then
+    step = 2
+    local site = o.station and o.station.valid and o.station.position
+    if t.batch and t.loaded then
+      count(r, t.batch - t.loaded, t.batch, (t.recipe or o.last_recipe) .. " in this batch" .. at(site))
+    else
+      r.detail = "Loading " .. o.last_recipe .. at(site)
+    end
+  elseif stage == "crafting" then
+    step = #list
+    local queue = c and c.crafting_queue
+    if t.count and queue and queue[1] then
+      count(r, t.count - queue[1].count, t.count, t.recipe .. " crafts")
+    end
+  elseif stage == "delivering" then
+    step = #list
+    r.detail = "Carrying " .. o.count .. " " .. o.item .. at(o.destination.valid and o.destination.position)
+  elseif stage == "testing" then
+    step = #list
+    local total = #o.build.entities
+    if o.bots and (o.actual_placed or 0) < total then
+      step = 2
+      count(r, o.actual_placed or 0, total, "built by robots")
+    else
+      count(r, o.verified or 0, #o.line.machines, "machines produced a batch")
+    end
+    if o.check_issue then
+      r.detail = r.detail .. "    /    " .. o.check_issue
+    end
+  elseif o.need and not o.bots then
+    local have, total = 0, 0
+    for item, n in pairs(o.need) do
+      total = total + n
+      have = have + math.min(n, S.amount(inv, item))
+    end
+    count(r, have, total, "required items in backpack")
+  end
+  r.phase = ("Step %d of %d    %s"):format(step, #list, r.blocked and "Waiting for supplies" or list[step])
+  if stage == "workshop" then
+    r.phase = r.phase .. "    /    Build workshop"
+  end
+  r.path = list[step + 1] and "Next    " .. table.concat(list, "  >  ", step + 1) or "Final step"
+  if o.parent then
+    r.path = "Resume afterwards    " .. title(o.parent)
+  end
+  return r
+end
+return P

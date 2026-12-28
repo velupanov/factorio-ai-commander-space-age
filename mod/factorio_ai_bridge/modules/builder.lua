@@ -811,7 +811,7 @@ function B.create(surf, force, ent, mode, job_id)
           local ok_q = pcall(function()
             e.set_filter(1, { name = ent.filter, quality = fq, comparator = ent.quality_comparator or "=" })
           end)
-          if not ok_q and ent.quality_comparator then error("Cannot filter by quality range") end
+          if not ok_q and (ent.quality_comparator or ent.enforce_filter) then error("Cannot set required filter") end
           if not ok_q then e.set_filter(1, ent.filter) end
         else
           e.set_filter(1, ent.filter)
@@ -819,7 +819,7 @@ function B.create(surf, force, ent, mode, job_id)
       end)
       if not ok then
         log("[fai] Inserter filter failed: " .. tostring(err))
-        if ent.quality_comparator then e.destroy(); return nil end
+        if ent.quality_comparator or ent.enforce_filter then e.destroy(); return nil end
       end
     end
     if ent.spoil_priority then
@@ -2105,7 +2105,11 @@ function B.nearest_pending(job, from)
   for i, ent in ipairs(job.entities) do
     if ent.status == "pending" then
       local d = util.dist2(ent.pos, from)
-      if not best_d or d < best_d then best, best_d = i, d end
+      -- Install continuous extraction only when its approved line is ready.
+      if job.taps and job.taps[i] then
+        if #job.conflicts > 0 or next(job.missing) then d = math.huge else d = d + 1e10 end
+      end
+      if d < math.huge and (not best_d or d < best_d) then best, best_d = i, d end
     end
   end
   return best

@@ -17,8 +17,13 @@ $ErrorActionPreference='Stop'
 Add-Type -AssemblyName System.Speech
 `
 const dictate = header + `
-$info = [System.Speech.Recognition.SpeechRecognitionEngine]::InstalledRecognizers() |
-    Where-Object { $_.Culture.TwoLetterISOLanguageName -eq 'en' } | Select-Object -First 1
+$installed = [System.Speech.Recognition.SpeechRecognitionEngine]::InstalledRecognizers()
+$culture = [System.Globalization.CultureInfo]::CurrentCulture
+$info = $installed | Where-Object { $_.Culture.Name -eq $culture.Name } | Select-Object -First 1
+if ($null -eq $info) {
+    $info = $installed | Where-Object { $_.Culture.TwoLetterISOLanguageName -eq $culture.TwoLetterISOLanguageName } | Select-Object -First 1
+}
+if ($null -eq $info) { $info = $installed | Select-Object -First 1 }
 if ($null -eq $info) { exit 1 }
 $engine = [System.Speech.Recognition.SpeechRecognitionEngine]::new($info)
 try {
@@ -32,7 +37,13 @@ const readAloud = header + `
 $synth = [System.Speech.Synthesis.SpeechSynthesizer]::new()
 try {
     $synth.SetOutputToDefaultAudioDevice()
-    $synth.Speak([Console]::In.ReadToEnd())
+    $text = [Console]::In.ReadToEnd()
+    $language = [System.Globalization.CultureInfo]::CurrentCulture.TwoLetterISOLanguageName
+    if ($text -match '[\u0400-\u04ff]') { $language = 'ru' }
+    elseif ($text -match '^[\x00-\x7f]+$') { $language = 'en' }
+    $voice = $synth.GetInstalledVoices() | Where-Object { $_.Enabled -and $_.VoiceInfo.Culture.TwoLetterISOLanguageName -eq $language } | Select-Object -First 1
+    if ($null -ne $voice) { $synth.SelectVoice($voice.VoiceInfo.Name) }
+    $synth.Speak($text)
 } finally { $synth.Dispose() }
 `
 

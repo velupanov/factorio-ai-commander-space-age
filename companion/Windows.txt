@@ -10,7 +10,7 @@ key for your connection to the Mac. They do not contain a model API key.
    Keep the Mac awake with Commander running. The destination is in pair\mac.txt
    (TCP 28443 by default). Tailscale is optional for a separate VPN pairing.
 3. Press Win+R, enter %APPDATA%\Factorio\mods and copy just the inner
-   factorio_ai_bridge_0.3.0.zip there. Leave that zip compressed. For portable
+   factorio_ai_bridge_0.4.0.zip there. Leave that zip compressed. For portable
    Factorio use its own mods folder. Disable other copies of AI Bridge.
 4. In Steam, open Factorio > Properties > General > Launch Options. Add
    --enable-lua-udp 27200
@@ -22,29 +22,64 @@ key for your connection to the Mac. They do not contain a model API key.
    (normally ~), type /fai-link, then close the console and unpause.
    Wait for "Connected". If you restart the relay, type /fai-link again.
 
-Open Engineer or type /fai-chat to reopen the window. Type a message and use
-Enter or Send. Click Approve or type approve for the displayed job. One order
+Open Engineer or type /fai-chat. The window opens at the top left below the
+toolbar. Drag the title to move it. The live panel shows the current job,
+step number, elapsed game time, progress within that step and what comes next.
+For example, it counts physical robot placements separately from ghosts.
+A shortage appears above chat with the required items. Hover for the full list.
+Close hides the window while the engineer keeps working.
+
+Type a message and use Enter or Send. Click Approve or type approve for the displayed job. One order
 is pending at a time for two minutes of simulation. Cancel discards it. Stop
 interrupts work and following. Previously placed buildings and ghosts stay.
 You can also use /fai-ask TEXT, /fai-approve, /fai-cancel and /fai-stop.
+
+Write in any language your model understands. Replies follow your latest
+message. Buttons, local status messages and prototype names stay in English.
+For example, try "Построй линию электронных схем. Подведи ленты и питание."
+Russian shortcuts include следуй за мной, одобряю, отмена, стоп and очистить.
 
 A first test
    1. Type follow me and approve. The engineer arrives empty-handed.
    2. Type craft iron-gear-wheel 3 and approve. This takes six iron plates.
    3. Put plates in a nearby chest, or stand close and press Give missing.
       The engineer picks up real items and crafts them, then follows you.
-   4. Ask "Improve my factory. Check power and material shortages first."
-      Review the finding and any proposed order before approving.
+   4. Stand near an idle assembler that has a recipe. Type optimize or
+      "Оптимизируй производство". Review the proposed work, then approve.
+      Ask "How could I improve this?" when you only want advice.
+
+Autonomous work
+   One approval covers one local project and all its listed steps. Review
+   the plan on the ground. Blue shows feeds, yellow shows electrical links,
+   green marks machines and orange marks output. Cancel removes the preview.
+   The engineer looks for stalled assemblers, furnaces, dry boilers and
+   undersupplied local production. It can add an upstream line without
+   changing the original recipe. If there is no suitable repair, name the
+   desired product to request an expansion.
+
+   For builds, optimize uses construction robots if one network covers
+   the entire job and has the parts. Otherwise the engineer walks to
+   storage, machine outputs and belts. Connected lines and optimization
+   never handcraft parts. When needed, the plan can add one powered parts
+   assembler. Provide a real starting assembling-machine-1 and the requested
+   raw materials. The engineer loads the recipes, collects the parts and
+   continues. The engineer can reuse an idle workshop. Missing stock is rechecked
+   automatically. Give missing works while the engineer is waiting.
 
 More examples for the window
+   optimize                         Inspect, plan and request approval
+   optimize electronic-circuit      Repair or expand circuit production
+   bots optimize                    Require construction robots
    give iron-plate 5                Hand over your own items immediately
    fetch iron-plate 20              Collect from friendly supply chests
    belt copper-plate 5              Take items directly from belts
    collect iron-gear-wheel 3        Pick up machine or line outputs
    supply iron-plate 10             Feed a compatible nearby assembler
    refuel coal 10                   Deliver coal to a nearby boiler
-   line iron-gear-wheel 1           Build a chest-fed production row
+   line iron-gear-wheel 1           Find plates and power, build and test
    line iron-gear-wheel 2 50 30     Two rows starting at X 50, Y 30
+   line iron-plate 1                Find ore and coal for a furnace
+   row iron-gear-wheel 1            Build a manually supplied assembler
    power                            Estimate generation and load
    audit                            Look for recurring bottlenecks
    ratio electronic-circuit 2       Compare options for two circuits per second
@@ -54,25 +89,44 @@ More examples for the window
    solar 900 60 40                  Plan solar on clear ground near X 60, Y 40
    bots solar 900 60 40             Use a construction network for this field
 
-Construction uses real parts. You need research, a reachable site and enough
-room. A row uses assembling machine 1, two inserters, two iron chests and two
-small poles. Supply ingredients to the west chest, connect power and collect
-from the east. External ore, coal, water and power connections are yours.
+Connected lines
+   Stand near stocked belts, operating machines or supply chests (48 tiles)
+   and a pole on a working grid (64 tiles). Leave free land for the line.
+   Request one to six rows. Omit coordinates for automatic siting, or give
+   an anchor within 60 tiles. Check the planned sources and parts first.
+   Approved connections draw continuously and can slow other machines.
+   Keep the feeds supplied. A chest can run empty.
+
+   The engineer uses real materials, filtered inserters, belts and poles.
+   For a circuit line it can make its own cable if copper plates are nearby.
+   Research all required equipment, including splitters for multiple rows
+   with one or two inputs and long-handed inserters for three or four.
+   Look for Verified production and check the output chests. The engineer
+   waits up to five game minutes for real output from every row.
+
+   Use solid assembling machine 1 recipes, or iron plate, copper plate,
+   steel or stone brick with coal. No new mines, generators, fluids or
+   underground belt crossings are planned by line. Use row for manual
+   west input, east output and your own power. Block and solar still need
+   external connections.
+
 A bots order places ghosts only when one network with construction robots
 covers the entire site. Robots still need the parts to finish.
 
 Supply searches use normal-quality materials within 48 tiles of the original
 order. Ordinary chests and provider or storage chests are eligible. Disable
-automatic chest supply or crafting in the mod settings if you prefer.
+automatic supply or crafting in the mod settings if you prefer. This also
+restricts automatic pickup or parts manufacturing for line projects.
 While waiting for parts, the engineer can take one side order to fetch, craft,
-collect, use a belt or build a row, then resume the original job.
+collect, use a belt or build a line, then resume the original job.
 
 Voice and history
    Dictate starts one local Windows recognition attempt. Wait for the relay,
    speak one sentence, check the text and press Send. Voice off toggles spoken
    replies. These use Windows PowerShell and System.Speech with an installed
-   English desktop recognizer, a working microphone and a local voice.
-   If speech is unavailable, use text. No microphone audio goes to the Mac.
+   desktop recognizer, a working microphone and a local voice. Dictation
+   prefers the Windows regional language. Russian playback needs an installed
+   Russian desktop voice. No microphone audio goes to the Mac.
    Clear erases the last 80 entries in this save, any draft, pending messages
    and approval. It resets the Mac conversation. Approved work continues.
    Earlier saves, backups and the game's own console history are separate.
