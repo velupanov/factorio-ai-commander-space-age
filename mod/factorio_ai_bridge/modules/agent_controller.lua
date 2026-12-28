@@ -568,6 +568,8 @@ local function walk_step(a)
     local wp = a.path[a.path_i]
     while wp and util.dist(p, wp) < eps do
       a.path_i = a.path_i + 1
+      -- Detouring around a lake may put us farther from the destination for a while.
+      if a.task and a.task.journey then a.best_tick = tick end
       wp = a.path[a.path_i]
     end
     target = wp or a.goal
@@ -575,7 +577,7 @@ local function walk_step(a)
     target = a.goal
   else
     c.walking_state = { walking = false, direction = defines.direction.north }
-    if a.path_req and tick - (a.path_req_tick or 0) > 120 then
+    if a.path_req and tick - (a.path_req_tick or 0) > (a.task and a.task.journey and 1800 or 120) then
       storage.path_requests[a.path_req] = nil
       a.path_req = nil
       a.path_req_tick = nil
@@ -613,7 +615,7 @@ local function walk_step(a)
           nb = b; break
         end
       end
-      if nb then
+      if nb and not (a.task and a.task.journey) then
         a.obstacle = { target = nb, left = mining_ticks(c, nb) }
         st.count = 0
       elseif st.count == 2 then
@@ -994,7 +996,7 @@ function steps.mate_pickup(a, t) return materials.step(a,t,go) end
 steps["goto"] = function(a, t)
   local r = go(a, t, util.pos(t.position), t.radius or 1.5)
   if r == "arrived" then return "done" end
-  if r == "failed" then return "failed", "unreachable" end
+  if r == "failed" then return "failed", t.journey and "no walking route to the approved machine" or "unreachable" end
   return "running"
 end
 

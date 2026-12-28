@@ -311,6 +311,6 @@ local function test_lines(s, c, phase)
     )
     log("LIVE_PROGRESS_OK")
     log("FURNACE_REPAIR_OK")
-    storage.test_phase = "done"
+    storage.test_phase = "begin_field"
   end
 end

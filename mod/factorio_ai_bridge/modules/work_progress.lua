@@ -2,6 +2,7 @@
 -- other players' inventories make a whole-project ETA unreliable.
 local S = require("modules.materials")
 local B = require("modules.builder")
+local util = require("modules.util")
 local P = {}
 local labels = {
   line = "Build a line",
@@ -68,12 +69,23 @@ end
 
 function P.describe(o, c, a, pending)
   local list = steps(o)
+  local journey = 0
+  if o.departure then
+    table.insert(list, 1, "Travel")
+    if not o.bots then
+      table.insert(list, 1, "Pack")
+    end
+    journey = o.bots and 1 or 2
+  end
   local r = { title = title(o), path = table.concat(list, "  >  "), detail = "" }
   if pending then
     r.phase = "Awaiting approval"
     r.detail = o.build and (#o.build.entities .. " planned placements") or "Ready for review"
     if next(o.missing or {}) then
       r.detail = "Missing  " .. S.list(o.missing)
+    end
+    if o.departure then
+      r.detail = ("%d tiles to (%g, %g)   /   "):format(o.distance, o.center.x, o.center.y) .. r.detail
     end
     return r
   end
@@ -83,17 +95,27 @@ function P.describe(o, c, a, pending)
   end
   local t = a and (a.task or a.tasks[1]) or {}
   local stage = o.stage
-  local step = 1
+  local step = journey + 1
+  if o.departure and not o.arrived then
+    step = 1
+  end
   local inv = c and c.get_main_inventory()
-  if stage == "waiting" then
+  if stage == "traveling" then
+    step = journey
+    local left = math.ceil(util.dist(c.position, o.center))
+    r.ratio = math.min(1, math.max(0, 1 - left / math.max(1, o.travel_start)))
+    r.detail = ("Walking to (%g, %g)   /   %d tiles away"):format(o.center.x, o.center.y, left)
+  elseif stage == "packing" and t.kind ~= "mate_pickup" then
+    r.detail = ("Checking parts before walking to (%g, %g)"):format(o.center.x, o.center.y)
+  elseif stage == "waiting" then
     r.blocked = true
     r.detail = "Need  " .. S.list(o.missing or {}) .. "    /    Checking every 5s"
-  elseif stage == "collecting" and t.kind == "mate_pickup" then
+  elseif (stage == "packing" or stage == "collecting") and t.kind == "mate_pickup" then
     local start = t.initial or 0
     local target = t.site and t.site.valid and t.site.position
     count(r, S.amount(inv, t.item) - start, t.target - start, t.item .. at(target))
   elseif stage == "workshop" or stage == "building" then
-    step = stage == "workshop" and 2 or o.bots and 1 or #list - (o.line and 1 or 0)
+    step = stage == "workshop" and journey + 2 or o.bots and journey + 1 or #list - (o.line and 1 or 0)
     local job = B.get_job(o.job)
     if job then
       local active = t.idx and job.entities[t.idx]
@@ -104,7 +126,7 @@ function P.describe(o, c, a, pending)
       count(r, job.placed or 0, #job.entities, label)
     end
   elseif stage == "manufacturing" then
-    step = 2
+    step = journey + 2
     local site = o.station and o.station.valid and o.station.position
     if t.batch and t.loaded then
       count(r, t.batch - t.loaded, t.batch, (t.recipe or o.last_recipe) .. " in this batch" .. at(site))
@@ -124,7 +146,7 @@ function P.describe(o, c, a, pending)
     step = #list
     local total = #o.build.entities
     if o.bots and (o.actual_placed or 0) < total then
-      step = 2
+      step = journey + 2
       count(r, o.actual_placed or 0, total, "built by robots")
     else
       count(r, o.verified or 0, #o.line.machines, "machines produced a batch")

@@ -75,7 +75,9 @@ local function nearby(p, order, source)
     local zones = Scanner.read_map_tags({ surface = p.surface.name }).no_ai
     local eligible = {}
     for _, e in ipairs(sites) do
-      local skip = e == order.exclude or e == order.station
+      local skip = e == order.exclude
+        or e == order.station
+        or (order.skip_site and util.dist(e.position, order.skip_site) <= order.radius)
       for _, zone in ipairs(zones) do
         local b = zone.box
         if e.position.x >= b[1] and e.position.x < b[3] and e.position.y >= b[2] and e.position.y < b[4] then
@@ -131,7 +133,22 @@ end
 local function plan_for(p, c, order, direct_only)
   local inv = c and c.get_main_inventory()
   local sites = order.source and nearby(p, order, order.source) or {}
-  local plan = { missing = {}, pickup = {}, crafts = {}, direct = {} }
+  -- Prefer stock already at the worksite. Count overlapping chests only once.
+  local origin = {}
+  if order.source == "factory" and order.departure and not order.arrived then
+    local seen = {}
+    for _, e in ipairs(sites) do
+      seen[e.unit_number] = true
+    end
+    local home =
+      { center = order.departure, radius = order.radius, exclude = order.exclude, station = order.station }
+    for _, e in ipairs(nearby(p, home, "factory")) do
+      if not seen[e.unit_number] then
+        origin[#origin + 1] = e
+      end
+    end
+  end
+  local plan = { missing = {}, pickup = {}, pack = {}, crafts = {}, direct = {} }
   local stock, crates, path, nodes = {}, {}, {}, 0
   local function need(name, n, make)
     nodes = nodes + 1
@@ -150,12 +167,24 @@ local function plan_for(p, c, order, direct_only)
         for _, e in ipairs(sites) do
           count = count + available(e, order, name)
         end
-        crates[name] = count
+        local extra = 0
+        for _, e in ipairs(origin) do
+          extra = extra + available(e, order, name)
+        end
+        crates[name] = { site = count, home = extra }
       end
-      take = math.min(n, crates[name])
+      local sources = crates[name]
+      local here = math.min(n, sources.site)
+      sources.site = sources.site - here
+      local pack = math.min(n - here, sources.home)
+      sources.home = sources.home - pack
+      if pack > 0 then
+        plan.pack[name] = (plan.pack[name] or 0) + pack
+      end
+      take = here + pack
       if take > 0 then
         plan.pickup[name] = (plan.pickup[name] or 0) + take
-        n, crates[name] = n - take, crates[name] - take
+        n = n - take
       end
     end
     if n <= 0 then

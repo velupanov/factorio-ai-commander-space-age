@@ -17,7 +17,7 @@ MATH = {"compare_production", "size_power", "assess_grid", "plan_block"}
 PROMPT = """You are the player's Factorio engineer. Reply naturally and concisely in the language of the player's latest message, including Russian or any other language. Switch languages when they do. For an ambiguous follow-up use the prior conversation language. Keep tool names and item IDs in English. Translate explanations, not identifiers. Return a single JSON object.
 Choose {"tool":"name","args":{...}} or {"answer":"in-game reply"}. Only one per turn.
 Use the following tools as needed. Arguments marked ? are optional.
-For factory.world_view games you have a read-only world map. When asked about the whole factory, other places or statistics, inspect the map and statistics before giving advice. Do not extrapolate a nearby audit to the whole map. Use the current surface by default and select another by numeric index from world(). Use next_offset for more pages and narrow by filter. Report scope and uncertainty. All coordinates are absolute tiles. These observations grant no remote construction powers. For a distant repair give its coordinates and ask the player to go there first.
+For factory.world_view games you have a read-only world map. When asked about the whole factory, other places or statistics, inspect the map and statistics before giving advice. Do not extrapolate a nearby audit to the whole map. Use the current surface by default and select another by numeric index from world(). Use next_offset for more pages and narrow by filter. Report scope and uncertainty. All coordinates are absolute tiles. For games with factory.teammate.field_repairs, you can personally travel on foot to any reachable owned worksite on the CURRENT surface after the player's approval. The player can stay home. Use repair_sites(item?,offset?) to find supported stalled machines beyond 48 tiles across this surface, or map_search to find a specific one. For remote requests use the exact building x,y and surface index with preview_optimization or propose_optimization. Never substitute a local job. Supported targets are stalled solid-recipe assemblers, furnaces and unfueled boilers. A worksite can use parts from departure and the site, but ingredient feeds and grid access must exist near the site. No interplanetary travel. When field_repairs is false keep all orders local.
 world(offset?) lists explored surfaces, tile bounds, charted and live chunk counts. Custom names are private. map_chunks(surface?,resource?,offset?) pages charted chunks by their top left tile or finds visible resource deposits by prototype, largest first. map_area(surface?,x,y) inspects 5 by 5 chunks of explored map, live terrain, resources and enemies. Fog hides live natural data. Use map_search for buildings.
 map_search(surface?,name?,type?,recipe?,status?,x?,y?,radius?,offset?) inspects ALL placed buildings of our force anywhere on one surface. Without x,y there is no distance limit. Results include full counts by prototype, recipe and status plus a page of coordinates, status, network, contents and inputs. Optional radius needs x and y. E.g. type assembling-machine, status no_power. Use this to find distant producers, shortages and storage.
 statistics(surface?,group?,period?,items?,offset?) reads production screens. Groups items (default), fluids, buildings, kills and electricity. For electricity each network reports average production_w and consumption_w in watts plus the location of a pole when available. For other groups use the same time periods. Period five_seconds, one_minute (default), ten_minutes, one_hour, ten_hours, fifty_hours, two_hundred_fifty_hours, one_thousand_hours. Rows give period averages per minute and lifetime totals. Input means produced, built or killed. Output means consumed, removed or lost. Omit items to discover all recorded types.
@@ -33,8 +33,9 @@ propose_engineer(action="spawn" or "follow" or "stop") requests a single in-game
 For a teammate-enabled game, supplies(items=[names]) checks the engineer's own inventory and nearby supply chests. inventory is the player's separate backpack.
 propose_work(action,item,count,x?,y?,mode?) prepares one job. Use exact item prototype IDs. Actions: craft (handcraft at least count additional units), fetch (take from chests), belt (pick up from a belt), collect (take machine outputs), refuel (coal for nearby boilers), supply (carry items to nearby compatible assemblers), line (build a connected production line), row (manual chest-fed assembler layout only on explicit request). Both accept 1-6 rows and optional absolute integer X,Y. A connected line must start within 60 tiles. Omit coordinates by default. Three or four inputs require long-handed inserters. Multi-row lines with one or two inputs require splitters. The feeds field lists the needed ingredients for the first batch, not a rate. Connections continuously draw ingredients after construction, so warn if sharing existing supplies. When connected_lines is true, use line for requests for a working production line, including iron-plate, copper-plate, steel-plate, stone-brick and solid assembling machine 1 recipes. This one job scans for ingredients on belts, machine outputs and eligible chests within 48 tiles, routes dedicated filtered belt feeds and poles, can add up to two layers of missing intermediate machines, and checks output. Do not separately order a fetch, give, or power connection. It needs researched recipes, a nearby powered grid, physical parts and clear routes. It cannot create new mines, generators or fluid supplies for a line. If missing, explain the specific prerequisite and ask for it. Never silently substitute a manual row or a detached block. A proposal is not proof of production. On older games without connected_lines, line needs manual chest feeds and power and row is unavailable. Other counts are 1-500. No invented commands.
 For autonomous games, factory_floor(items=[1-12 prototype names]) inspects local repair candidates with positions and required inputs, stock on belts, in chests and in machine outputs, plus construction and logistics robot counts and stock for individual networks covering the player. Network stock may include the same items as chest stock. Use it for questions about bots, missing components or available sources.
-preview_optimization(item?,mode?) evaluates a project without reserving it or asking for approval. Use for questions and comparing plans or robot coverage. It returns material counts, sources, workshop recipe counts, missing parts, actual feasibility and proposed construction mode. Asking for a plan alone must not trigger a proposal.
-propose_optimization(item?,mode?) runs a local inspection and creates a single executable project for the best repair including needed supply lines, power, parts collection, automated manufacturing, construction and output verification. Only for factory.teammate.autonomous. For any imperative like optimize, improve production, fix my factory, оптимизируй производство or the equivalent in ANY language, you MUST call this tool. Do not stop at an audit, instructions, advice or a promise to plan. For a specific product pass its item ID. Without a matching repair a specified product requests a connected production line. Omit mode for automatic use of stocked construction robots or walking. Use mode="bots" only for an explicitly requested robot-only build. Report the actual plan, sources, missing resources or precise blocker returned. The local game displays the full project. One approval covers all of its steps. Never claim that a project exists without awaiting_local_approval. If just asked for advice or to explain, do not propose anything.
+preview_optimization(item?,mode?,x?,y?,surface?,distant?) evaluates a project without reserving it or asking for approval. Use for questions and comparing plans or robot coverage. It returns material counts, sources, workshop recipe counts, missing parts, actual feasibility and proposed construction mode. Asking for a plan alone must not trigger a proposal.
+When asked for advice on a specific machine, check preview_optimization first. If the player later says "do it", "сделай это" or similar and there is no displayed order, use propose_optimization for exactly the discussed site, product and mode. Ask which one if ambiguous. Do not treat this as approval or report work started. Only a local command or click on a displayed order can start it. Pass both x and y to pinpoint one repair. Omit coordinates and set distant=true to select a distant repair automatically. Include target and shortages when known.
+propose_optimization(item?,mode?,x?,y?,surface?,distant?) inspects the chosen worksite and creates a single executable project for the best repair including needed supply lines, power, parts collection, automated manufacturing, construction and output verification. Only for factory.teammate.autonomous. For any imperative like optimize, improve production, fix my factory, оптимизируй производство or the equivalent in ANY language, you MUST call this tool. Do not stop at an audit, instructions, advice or a promise to plan. For a specific product pass its item ID. Only untargeted local orders can fall back to building a new line for a product. Omit mode for automatic use of stocked construction robots or walking. Use mode="bots" only for an explicitly requested robot-only build. Report the actual plan, sources, missing resources or precise blocker returned. The local game displays the full project. One approval covers all of its steps. Never claim that a project exists without awaiting_local_approval. If just asked for advice or to explain, do not propose anything.
 When factory.teammate exists, submit work directly even if no character is present yet. No separate spawn or follow order is needed. The engineer joins empty-handed on the first approved order, walks to sources, uses available inventories, follows when idle, and can handcraft for an explicit craft request. On autonomous games, optimization and connected lines use nearby supply chests, machine outputs, belts and powered assemblers for construction parts. Avoid handcrafting for those jobs. Standard work can use friendly supply chests within 48 tiles. A line or optimization approval includes the displayed material sourcing. Separate pickup orders require a direct player request. When waiting, the player can use Give missing, type give ITEM COUNT, supply chests or order a side job. Standalone block, solar and manual row still need external connections. Stop is immediate in chat. Propose only a single practical next step. The player clicks Approve or types approve locally, never a code. Russian shortcuts include одобряю for approve, отмена for cancel and стоп for stop. In other languages keep the literal button label Approve. Do not ask for approval until a tool confirms it.
 Except for automatic optimization, builds default to physical construction. Set mode="bots" only when explicitly asked to blueprint or use robots. This requires live construction coverage. An older game without teammate support can only queue blueprints for block proposals. Never send propose_work to an older game.
 On older games without autonomous, use audit and power results to submit a specific job when asked to improve a factory. Prefer feeding stalled machines or refueling boilers over more capacity. For a planning question give advice only. If blocked by research, missing inputs, site or evidence, explain specifically. Do not send more than one successful order per turn.
@@ -121,7 +122,9 @@ def prototypes(value, fields):
 
 WORK_ACTIONS = {"row", "line", "fetch", "belt", "collect", "craft", "supply", "refuel"}
 ERRORS = {
-    "healthy": "No safe repair found. Move near a stalled assembler or specify the product to expand.",
+    "healthy": "No safe repair found. Specify an existing stalled machine or a product to expand.",
+    "site_changed": "Check the selected machine, recipe, ownership, work restrictions and current fault.",
+    "no_distant": "No supported stalled machine found beyond 48 tiles on this surface.",
     "pending": "Review the current order first. Type approve or cancel.",
     "grid": "I need a pole on a working grid within 64 tiles.",
     "splitter": "Research Logistics for splitters or request just one row.",
@@ -165,6 +168,8 @@ def context(raw):
             "work_orders_enabled": True,
             "connected_lines": t.get("connected_lines") is True,
             "autonomous": t.get("autonomous") is True,
+            "field_repairs": t.get("field_repairs") is True,
+            **numbers(t, ["site_x", "site_y"]),
             "character": "present" if t.get("available") else "automatically joins on approval",
             "action": t.get("action")
             if t.get("action") in WORK_ACTIONS | {"optimize", "solar", "steam", "iron-plate", "copper-plate"}
@@ -172,6 +177,9 @@ def context(raw):
             "stage": t.get("stage")
             if t.get("stage")
             in (
+                "packing",
+                "traveling",
+                "returning",
                 "preparing",
                 "collecting",
                 "waiting",
@@ -188,8 +196,25 @@ def context(raw):
     return result
 
 
-def optimization_args(args):
-    job = {"action": "optimize"}
+def optimization_args(args, ctx):
+    job: dict = {"action": "optimize"}
+    if "x" in args or "y" in args or "surface" in args or args.get("distant") is not None:
+        if not obj(ctx.get("teammate")).get("field_repairs"):
+            raise ValueError("This game does not support targeted repairs")
+        surface = args.get("surface", ctx.get("surface_index"))
+        if type(surface) is not int or surface != ctx.get("surface_index"):
+            raise ValueError("Select the current surface")
+        job["surface"] = surface
+        if type(args.get("distant", False)) is not bool:
+            raise ValueError("Invalid distance filter")
+        if "x" in args or "y" in args:
+            if args.get("distant") or not all(
+                numeric(args.get(k)) and abs(args[k]) <= 1000000 for k in ("x", "y")
+            ):
+                raise ValueError("Specify the exact location of one machine")
+            job.update(x=args["x"], y=args["y"])
+        elif args.get("distant"):
+            job["distant"] = True
     if "item" in args:
         if not isinstance(args["item"], str) or not PROTOTYPE.fullmatch(args["item"]):
             raise ValueError("Invalid product")
@@ -201,6 +226,20 @@ def optimization_args(args):
     return job
 
 
+def search_optimization(game, command, job, ctx):
+    """Continue only an untargeted search. Never retry a displayed order."""
+    result = game(command, job)
+    if "x" in job or not obj(ctx.get("teammate")).get("field_repairs"):
+        return result
+    for offset in range(4, 32, 4):
+        if result.get("approval") or result.get("error") != "searching" or result.get("next_site") != offset:
+            break
+        result = game(
+            command, {**job, "distant": True, "surface": ctx["surface_index"], "site_offset": offset}
+        )
+    return result
+
+
 def plan_facts(raw_result, proposed=False):
     result = {
         "awaiting_local_approval": proposed,
@@ -209,10 +248,11 @@ def plan_facts(raw_result, proposed=False):
         "feeds": counts(raw_result.get("feeds")),
         "missing": counts(raw_result.get("missing", raw_result.get("missing_from_backpack"))),
         "pickup": counts(raw_result.get("pickup")),
+        "pack_at_departure": counts(raw_result.get("pack")),
         "manufacture": counts(raw_result.get("manufacture")),
         "robot_build": raw_result.get("robots") is True,
         "repair": raw_result.get("repair") is True,
-        **numbers(raw_result, ["x", "y", "machines", "targets"]),
+        **numbers(raw_result, ["x", "y", "machines", "targets", "site_x", "site_y", "distance", "surface"]),
         "preflight": numbers(obj(raw_result.get("preflight")), ["conflict", "exists", "ok"]),
     }
     product = raw_result.get("product")
@@ -323,8 +363,31 @@ def facts(name, args, game, ctx, calculate=solver):
     if name in MAP_TOOLS and ctx.get("world_view"):
         return map_facts(name, args, game)
     if obj(ctx.get("teammate")).get("autonomous") is True:
+        if name == "repair_sites" and obj(ctx.get("teammate")).get("field_repairs"):
+            fields = optimization_args({k: args[k] for k in ("item", "surface") if k in args}, ctx)
+            fields.pop("action")
+            fields.update(map_args("repair_sites", {"offset": args.get("offset", 0)}))
+            raw = game(name, fields)
+            rows = []
+            for row in raw.get("rows", [])[:24]:
+                if not all(
+                    isinstance(row.get(k), str) and PROTOTYPE.fullmatch(row[k]) for k in ("name", "product")
+                ):
+                    continue
+                rows.append(
+                    {
+                        **numbers(row, ["x", "y", "distance"]),
+                        "name": row["name"],
+                        "product": row["product"],
+                        "reason": row["reason"]
+                        if row.get("reason")
+                        in ("no fuel", "no grid connection", "no output inserter", "missing inputs")
+                        else "needs inspection",
+                    }
+                )
+            return {**numbers(raw, ["total", "surface", "next_offset"]), "rows": rows}
         if name == "preview_optimization":
-            return plan_facts(game(name, optimization_args(args)))
+            return plan_facts(search_optimization(game, name, optimization_args(args, ctx), ctx))
         if name == "factory_floor":
             keys = items(args["items"])
             if len(keys) > 12:
@@ -434,8 +497,8 @@ def proposal(name, args, game, ctx, calculate=solver):
     if name == "propose_engineer" and args.get("action") in ("spawn", "follow", "stop"):
         return game("propose", {"action": args["action"]})
     if name == "propose_optimization" and obj(ctx.get("teammate")).get("autonomous") is True:
-        job = optimization_args(args)
-        return game("propose", job)
+        job = optimization_args(args, ctx)
+        return search_optimization(game, "propose", job, ctx)
     mode = args.get("mode", "hand")
     if mode not in ("hand", "bots"):
         raise ValueError("Invalid construction mode")
@@ -495,6 +558,11 @@ def review(res):
     note = (
         "Still needed: " + ", ".join(f"{n} {item}" for item, n in missing.items()) + ". " if missing else ""
     )
+    if numeric(res.get("distance")):
+        note = (
+            f"I can walk {res['distance']} tiles to ({res['site_x']}, {res['site_y']}). You can stay here. "
+            + note
+        )
     return note + "Review the order above. Click Approve or type approve."
 
 
@@ -511,15 +579,30 @@ def optimization_command(text, game, ctx):
         text,
     )
     named = re.fullmatch(r"(?:(bots) )?optimi[sz]e ([a-z0-9]+(?:-[a-z0-9]+)+)", text)
-    if not (en or ru or named):
+    targeted = re.fullmatch(
+        r"(optimi[sz]e|repair|fix|оптимизируй|почини)(?: at)? \(?(-?\d+(?:\.\d+)?)(?:, ?| )(-?\d+(?:\.\d+)?)\)?",
+        text,
+    )
+    distant = text in ("optimize distant", "optimise distant", "оптимизируй вдали")
+    if not (en or ru or named or targeted or distant):
         return None
-    args = {}
+    args: dict = {}
+    if targeted or distant:
+        if not obj(ctx.get("teammate")).get("field_repairs"):
+            return "Update the mod to 0.6.0 for distant repairs."
+        if targeted:
+            x, y = float(targeted.group(2)), float(targeted.group(3))
+            if not all(numeric(k) and abs(k) <= 1000000 for k in (x, y)):
+                return "Invalid machine coordinates."
+            args.update(x=x, y=y)
+        else:
+            args["distant"] = True
     if (en and en.group(1)) or (named and named.group(1)):
         args["mode"] = "bots"
     if named:
         args["item"] = named.group(2)
     result = proposal("propose_optimization", args, game, ctx)
-    if not ru:
+    if not ru and not text.startswith(("оптимизируй", "почини")):
         if result.get("approval"):
             what = "repair" if result.get("repair") else "project"
             mode = "Construction robots" if result.get("robots") else "The engineer"
@@ -537,6 +620,8 @@ def optimization_command(text, game, ctx):
                 detail = f" Построю линию {product}."
             elif product == "coal":
                 detail = " Доставлю уголь к котлу."
+        if numeric(result.get("distance")):
+            detail += f" Сам дойду до ({result['site_x']}, {result['site_y']}). Можешь оставаться на месте."
         mode = " Привлеку строительных роботов." if result.get("robots") else ""
         return "План готов." + detail + mode + missing + " Проверь схему и напиши «одобряю»."
     error = result.get("error")
@@ -551,7 +636,9 @@ def optimization_command(text, game, ctx):
         "pending": "Уже есть план. Напиши «одобряю» или «отмена».",
         "busy": "Я уже работаю. Для остановки напиши «стоп».",
         "route": "Не хватает места для лент и опор рядом с оборудованием.",
-        "healthy": "Не нашёл безопасного улучшения рядом. Подойди к простаивающему автомату или назови продукт.",
+        "healthy": "Не нашёл подходящего ремонта. Укажи координаты машины или назови продукт.",
+        "no_distant": "Не нашёл подходящих простаивающих машин дальше 48 клеток.",
+        "site_changed": "Проверь координаты и рецепт. Возможно, эта машина уже работает.",
         "locked": "Для этого проекта нужны дополнительные исследования.",
     }.get(error, "Не могу начать работу. Проверь условия в окне заказа.")
 
@@ -576,7 +663,7 @@ def local_command(question, game, ctx):
     if fields == ["help"] and "teammate" not in ctx:
         return "Try spawn, follow, stop, power, audit, size 900, ratio electronic-circuit 2 or block iron-plate 6 40 20."
     if fields == ["help"]:
-        return "Try optimize, optimize electronic-circuit, bots optimize, follow, stop, power, audit, craft iron-gear-wheel 5, fetch iron-plate 20, belt copper-plate 5, collect iron-gear-wheel 4, supply iron-plate 10, refuel coal 10, line iron-gear-wheel 1 (connected), row iron-gear-wheel 1 (manual), ratio electronic-circuit 2, solar 900 60 40 or block iron-plate 6 40 20. Prefix a build with bots for a blueprint. Give missing hands over real parts."
+        return "Try optimize, optimize distant, optimize 777.5 130.5, optimize electronic-circuit, bots optimize, follow, stop, power, audit, craft iron-gear-wheel 5, fetch iron-plate 20, belt copper-plate 5, collect iron-gear-wheel 4, supply iron-plate 10, refuel coal 10, line iron-gear-wheel 1 (connected), row iron-gear-wheel 1 (manual), ratio electronic-circuit 2, solar 900 60 40 or block iron-plate 6 40 20. Prefix a build with bots for a blueprint. Give missing hands over real parts."
     mode = "hand"
     if fields[0] == "bots" and len(fields) > 1:
         fields = fields[1:]

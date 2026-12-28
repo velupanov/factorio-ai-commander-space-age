@@ -119,7 +119,7 @@ local function optimize(h, p, o, a)
   if a.item and not S.simple(a.item) then
     return { error = "item" }
   end
-  local choices, n, boiler = Opportunities.scan(p, a.item)
+  local choices, n, boiler = Opportunities.scan(p, a.item, o.site)
   local function check(list)
     return inspect(h, p, o, list)
   end
@@ -137,7 +137,7 @@ local function optimize(h, p, o, a)
     end
     return result
   end
-  if boiler and not a.item and not o.bots then
+  if boiler and (not a.item or o.site) and not o.bots then
     local pos = boiler.position
     o.destination, o.item, o.count = boiler, "coal", 10
     o.need = { coal = 10 }
@@ -154,6 +154,9 @@ local function optimize(h, p, o, a)
   end
   if failure then
     return failure
+  end
+  if o.site then
+    return { error = "site_changed" }
   end
   if a.item then
     o.item, o.count = a.item, 1
@@ -216,8 +219,13 @@ end
 local function held(c, item)
   return S.amount(c and c.get_main_inventory(), item)
 end
-function M.prepare(h, p, a)
+local function worksite(p, center)
+  return { surface = p.surface, force = p.force, position = center }
+end
+
+local function prepare_here(h, player, a, site)
   local act, c = a.action, live()
+  local p = site and worksite(player, site.position) or player
   if act == "stop" then
     return { action = act, surface = p.surface.name, description = "Stop work and stay here." }, {}
   end
@@ -251,7 +259,16 @@ function M.prepare(h, p, a)
     handcraft = storage.config.auto_craft ~= false,
     source = storage.config.auto_supply ~= false and "fetch" or nil,
     bots = a.mode == "bots",
+    site = site,
   }
+  if site then
+    local start = c and c.position or player.position
+    local distance = util.dist(start, o.center)
+    if distance > 48 or util.dist(player.position, o.center) > 48 then
+      o.departure = { x = start.x, y = start.y }
+      o.distance = math.ceil(distance)
+    end
+  end
   if
     o.bots
     and act ~= "line"
@@ -427,6 +444,10 @@ function M.prepare(h, p, a)
     end
     o.missing = plan.missing
     res.pickup = plan.pickup
+    if next(plan.pack) then
+      res.pack = plan.pack
+      o.description = o.description .. " Pack at departure: " .. msg(plan.pack) .. "."
+    end
     if o.source == "fetch" then
       o.description = o.description .. " I can use supply chests within 48 tiles."
     end
@@ -443,9 +464,130 @@ function M.prepare(h, p, a)
       .. msg(o.missing)
       .. "."
   end
+  if site then
+    res.site_x, res.site_y, res.surface = o.center.x, o.center.y, p.surface.index
+    if o.departure then
+      res.distance = o.distance
+      o.description = ("Walk %d tiles from (%g, %g) to (%g, %g) on this surface. "):format(
+        o.distance,
+        math.floor(o.departure.x),
+        math.floor(o.departure.y),
+        o.center.x,
+        o.center.y
+      ) .. o.description
+    end
+  end
   res.need = o.build and o.need or { [o.item] = o.count }
   res.missing = o.missing
   return o, res
+end
+
+function M.sites(p, a)
+  if a.surface and a.surface ~= p.surface.index then
+    return { error = "surface" }
+  end
+  if a.item and not S.simple(a.item) then
+    return { error = "item" }
+  end
+  local options = Opportunities.distant(p, a.item)
+  local offset = a.offset or 0
+  assert(integer(offset, 0, 2147483647))
+  local out = { total = #options, rows = {}, surface = p.surface.index }
+  for i = offset + 1, math.min(#options, offset + 24) do
+    local entry = options[i]
+    local e = entry.entity
+    out.rows[#out.rows + 1] = {
+      name = e.name,
+      product = entry.item,
+      x = e.position.x,
+      y = e.position.y,
+      distance = math.ceil(math.sqrt(entry.dist)),
+      reason = entry.reason,
+    }
+  end
+  if offset + 24 < #options then
+    out.next_offset = offset + 24
+  end
+  return out
+end
+
+function M.prepare(h, p, a)
+  if a.action ~= "optimize" then
+    return prepare_here(h, p, a)
+  end
+  if a.surface and a.surface ~= p.surface.index then
+    return error_result("surface")
+  end
+  if a.item and not S.simple(a.item) then
+    return error_result("item")
+  end
+  if a.x ~= nil or a.y ~= nil then
+    local e = Opportunities.at(p, a.x, a.y)
+    if not e then
+      return error_result("site_changed")
+    end
+    return prepare_here(h, p, a, e)
+  end
+  local fallback
+  if not a.distant then
+    local o, r = prepare_here(h, p, a)
+    local local_failure =
+      { healthy = true, grid = true, feeds = true, route = true, conflict = true, dense = true }
+    if o or not local_failure[r.error] then
+      return o, r
+    end
+    fallback = r
+  end
+  -- Each RPC gets a small batch. Let the game tick between batches on dense maps.
+  local offset = a.site_offset or 0
+  assert(integer(offset, 0, 28) and offset % 4 == 0)
+  local options = Opportunities.distant(p, a.item)
+  local first, report, why
+  for i = offset + 1, math.min(offset + 4, #options) do
+    local o, r = prepare_here(h, p, a, options[i].entity)
+    if o then
+      if not next(o.missing) then
+        return o, r
+      end
+      if not first then
+        first, report = o, r
+      end
+    else
+      why = why or r
+      if r.error == "busy" or r.error == "surface" then
+        return nil, r
+      end
+    end
+  end
+  if not first and offset < 28 and #options > offset + 4 then
+    return nil, { error = "searching", next_site = offset + 4 }
+  end
+  return first, report or why or fallback or { error = "no_distant" }
+end
+
+-- Pin the actual entity. A replacement at the same coordinates is a new job.
+local function current(p, o)
+  if not o.site then
+    return true
+  end
+  local e = o.site
+  if
+    not (
+      e.valid
+      and e.surface == p.surface
+      and e.force == p.force
+      and e.position.x == o.center.x
+      and e.position.y == o.center.y
+      and not e.to_be_deconstructed(p.force)
+    )
+  then
+    return false
+  end
+  local choices, _, boiler = Opportunities.scan(worksite(p, o.center), o.item, e)
+  if o.destination then
+    return boiler == e
+  end
+  return choices[1] ~= nil and choices[1].entity == e and Lines.valid(p, o)
 end
 
 local function idle(a)
@@ -453,7 +595,14 @@ local function idle(a)
 end
 local function follow(a, s)
   if s.follow and idle(a) then
-    A.enqueue("main", { kind = "follow", player = s.owner, auto = true, mate_follow = true, ticks = 18000 })
+    A.enqueue("main", {
+      kind = "follow",
+      player = s.owner,
+      auto = true,
+      mate_follow = true,
+      journey = s.returning ~= nil,
+      ticks = 18000,
+    })
   end
 end
 local function interrupt_follow(a)
@@ -541,7 +690,10 @@ function M.begin(h, p, o)
   if s.order and s.order ~= o.previous then
     return "The job changed. Please ask again."
   end
-  if o.line and not Lines.valid(p, o) then
+  if o.surface ~= p.surface.name or not current(p, o) then
+    return "The selected machine, supplies or connections changed. Please ask for a new plan."
+  end
+  if o.line and not o.site and not Lines.valid(p, o) then
     return "The supply or power connection changed. Please ask again."
   end
   if not live() then
@@ -563,6 +715,7 @@ function M.begin(h, p, o)
   end
   a.companion, a.no_starter_kit, a.mate_error = true, true, nil
   storage.companion_work = s
+  s.returning = nil
   if not o.need then
     s.follow = true
     follow(a, s)
@@ -570,7 +723,7 @@ function M.begin(h, p, o)
   end
   o.parent, o.previous = s.order, nil
   s.order = o
-  o.stage = "preparing"
+  o.stage = o.departure and "packing" or "preparing"
   o.started_at = game.tick
   return "Starting " .. o.action .. "."
 end
@@ -580,6 +733,9 @@ local function finish(a, s, text, say)
     B.cancel(s.order.blocked)
   end
   local parent = s.order.parent
+  if s.order.departure and s.follow and not parent then
+    s.returning = { started_at = game.tick }
+  end
   s.order = parent
   if parent then
     parent.retry = 0
@@ -589,10 +745,90 @@ local function finish(a, s, text, say)
   end
   say(text)
 end
+local function pickup(o, item, n, c, packing)
+  A.enqueue("main", {
+    kind = "mate_pickup",
+    mate = true,
+    item = item,
+    initial = held(c, item),
+    target = held(c, item) + n,
+    source = o.source,
+    reserve = o.reserve,
+    station = o.station,
+    exclude = o.exclude,
+    center = packing and o.departure or o.center,
+    skip_site = packing and o.center or nil,
+    radius = o.radius,
+    skip = {},
+    deadline = game.tick + (o.source == "factory" and 14400 or 3600),
+  })
+end
+
+local function journey(p, s, a, c, say)
+  local o = s.order
+  if not o.site.valid then
+    A.clear("main")
+    return finish(a, s, "The approved machine is gone. I stopped the trip.", say)
+  end
+  if o.stage == "traveling" and game.tick > o.travel_until then
+    A.clear("main")
+    return finish(a, s, "I could not reach the approved site in time. Check the walking route.", say)
+  end
+  if not idle(a) or c.crafting_queue_size > 0 then
+    return
+  end
+  if o.stage == "traveling" then
+    if util.dist(c.position, o.center) > 7 or not current(p, o) then
+      return finish(a, s, "The site or its connections changed during travel. Please request a new plan.", say)
+    end
+    o.arrived, o.stage = true, "preparing"
+    return say(("Arrived at (%g, %g). Checking the approved job."):format(o.center.x, o.center.y))
+  end
+  if not o.bots then
+    if o.stage == "waiting" and game.tick < o.retry then
+      return
+    end
+    local plan = S.plan(p, c, o)
+    local item = util.sorted_keys(plan.pack)[1]
+    if item then
+      if not o.packing then
+        say("Packing for the trip: " .. msg(plan.pack) .. ".")
+      end
+      o.stage, o.packing = "packing", true
+      return pickup(o, item, plan.pack[item], c, true)
+    end
+    if next(plan.missing) then
+      local need = msg(plan.missing)
+      if o.notice ~= need then
+        say("Before leaving I need " .. need .. ". Stock a supply chest or use Give missing.")
+      end
+      o.stage, o.retry, o.notice, o.missing = "waiting", game.tick + 300, need, plan.missing
+      return
+    end
+  end
+  if not current(p, o) then
+    return finish(a, s, "The selected machine or its connections changed before departure. Please ask again.", say)
+  end
+  o.stage, o.travel_start = "traveling", math.ceil(util.dist(c.position, o.center))
+  o.travel_until = game.tick + 3600 + o.travel_start * 32
+  A.enqueue("main", { kind = "goto", mate = true, journey = true, position = o.center, radius = 6 })
+  say(("Walking to (%g, %g). You can stay here."):format(o.center.x, o.center.y))
+end
+
 local function advance(h, p, s, a, c, say)
   local o = s.order
   if not o then
+    if s.returning then
+      local dist = util.dist(c.position, p.position)
+      s.returning.distance = s.returning.distance or dist
+      if dist <= 6 then
+        s.returning = nil
+      end
+    end
     return follow(a, s)
+  end
+  if o.site then
+    p = worksite(p, o.center)
   end
   if o.stage == "testing" then
     local report = Lines.verify(p, o, say)
@@ -668,6 +904,9 @@ local function advance(h, p, s, a, c, say)
     a.mate_error = nil
     return finish(a, s, "Work stopped. " .. reason .. ".", say)
   end
+  if o.departure and not o.arrived then
+    return journey(p, s, a, c, say)
+  end
   local plan
   if o.stage == "waiting" then
     if o.retry > game.tick then
@@ -676,7 +915,9 @@ local function advance(h, p, s, a, c, say)
     plan = S.plan(p, c, o)
     if not next(plan.pickup) and next(plan.missing) and msg(plan.missing) == o.notice then
       o.retry = game.tick + 300
-      follow(a, s)
+      if not o.departure then
+        follow(a, s)
+      end
       return
     end
     interrupt_follow(a)
@@ -703,21 +944,7 @@ local function advance(h, p, s, a, c, say)
         say("Collecting " .. msg(plan.pickup) .. ".")
       end
       o.stage = "collecting"
-      A.enqueue("main", {
-        kind = "mate_pickup",
-        mate = true,
-        item = item,
-        initial = held(c, item),
-        target = held(c, item) + plan.pickup[item],
-        source = o.source,
-        reserve = o.reserve,
-        station = o.station,
-        exclude = o.exclude,
-        center = o.center,
-        radius = o.radius,
-        skip = {},
-        deadline = game.tick + (o.source == "factory" and 14400 or 3600),
-      })
+      pickup(o, item, plan.pickup[item], c, false)
       return
     end
     if next(plan.missing) then
@@ -730,7 +957,9 @@ local function advance(h, p, s, a, c, say)
         )
       end
       o.stage, o.retry, o.notice, o.missing = "waiting", game.tick + 300, need, plan.missing
-      follow(a, s)
+      if not o.departure then
+        follow(a, s)
+      end
       return
     end
     local task = plan.crafts[1]
@@ -768,6 +997,9 @@ local function advance(h, p, s, a, c, say)
       A.enqueue("main", task)
       return
     end
+  end
+  if o.site and not current(p, o) then
+    return finish(a, s, "The repair is no longer needed or the site changed. No new work started.", say)
   end
   if o.destination then
     o.stage, a.mate_delivered = "delivering", nil
@@ -851,6 +1083,19 @@ function M.progress(p, proposal)
   if proposal then
     return Progress.describe(proposal, nil, nil, true)
   end
+  if s and s.owner == p.index and s.returning then
+    local c = live()
+    if c and c.surface == p.surface then
+      local dist = util.dist(c.position, p.position)
+      return {
+        title = "Returning to you",
+        phase = "Walking back",
+        detail = ("%d tiles away"):format(math.ceil(dist)),
+        ratio = math.max(0, 1 - dist / math.max(1, s.returning.distance or dist)),
+        path = "Next    Follow",
+      }
+    end
+  end
 end
 function M.status()
   local s, c = state(), live()
@@ -861,7 +1106,7 @@ function M.status()
     return "Idle"
   end
   if not s.order then
-    return s.follow and "Following" or "Idle"
+    return s.returning and "Returning" or s.follow and "Following" or "Idle"
   end
   return s.order.action .. " / " .. s.order.stage
 end
@@ -911,8 +1156,11 @@ function M.snapshot()
     available = live() ~= nil,
     connected_lines = true,
     autonomous = true,
+    field_repairs = true,
+    site_x = o and o.site and o.center.x,
+    site_y = o and o.site and o.center.y,
     action = o and o.action,
-    stage = o and o.stage,
+    stage = o and o.stage or st and st.returning and "returning" or nil,
     missing = o and o.stage == "waiting" and o.missing,
   }
 end

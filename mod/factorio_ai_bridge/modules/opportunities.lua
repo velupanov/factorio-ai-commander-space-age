@@ -107,40 +107,98 @@ local function candidate(e, target, origin, balance)
   }
 end
 
-function O.scan(p, target)
+local supported = {
+  "assembling-machine-1",
+  "assembling-machine-2",
+  "assembling-machine-3",
+  "boiler",
+  "stone-furnace",
+  "steel-furnace",
+  "electric-furnace",
+}
+
+local function protected(e, zones)
+  for _, zone in ipairs(zones) do
+    local b = zone.box
+    if e.position.x >= b[1] and e.position.x < b[3] and e.position.y >= b[2] and e.position.y < b[4] then
+      return true
+    end
+  end
+  return false
+end
+
+local function dry(e, target)
+  return (not target or target == "coal")
+    and e.status == defines.entity_status.no_fuel
+    and e.active
+    and not e.to_be_deconstructed(e.force)
+end
+
+local function rank(a, b)
+  if a.score ~= b.score then
+    return a.score > b.score
+  end
+  if a.dist ~= b.dist then
+    return a.dist < b.dist
+  end
+  return a.entity.unit_number < b.entity.unit_number
+end
+
+-- A map order must identify one of our existing buildings. Never pick a
+-- neighboring job or start a new line when the selected target is gone.
+function O.at(p, x, y)
+  if type(x) ~= "number" or type(y) ~= "number" or not (math.abs(x) <= 1000000 and math.abs(y) <= 1000000) then
+    return
+  end
+  local found =
+    p.surface.find_entities_filtered({ position = { x = x, y = y }, name = supported, force = p.force })
+  if #found == 1 then
+    return found[1]
+  end
+end
+
+-- Broad searches only score observable faults. The exact worksite audit
+-- (including local production balance) is done when a site is selected.
+function O.distant(p, target)
   local zones = Scanner.read_map_tags({ surface = p.surface.name }).no_ai
-  local function protected(e)
-    for _, zone in ipairs(zones) do
-      local b = zone.box
-      if e.position.x >= b[1] and e.position.x < b[3] and e.position.y >= b[2] and e.position.y < b[4] then
-        return true
+  local choices = {}
+  for _, e in pairs(p.surface.find_entities_filtered({ force = p.force, name = supported })) do
+    local d = (e.position.x - p.position.x) ^ 2 + (e.position.y - p.position.y) ^ 2
+    if d > 48 ^ 2 and not protected(e, zones) then
+      if e.type == "boiler" then
+        if dry(e, target) then
+          choices[#choices + 1] = { entity = e, item = "coal", dist = d, score = 350, reason = "no fuel" }
+        end
+      else
+        local c = candidate(e, target, p.position, {})
+        if c then
+          choices[#choices + 1] = c
+        end
       end
     end
   end
+  table.sort(choices, rank)
+  return choices
+end
+
+function O.scan(p, target, focus)
+  local zones = Scanner.read_map_tags({ surface = p.surface.name }).no_ai
   local choices = {}
   local audit = Scanner.audit_existing_factory({ surface = p.surface.name, center = p.position, radius = 48 })
   local factories = 0
   local boiler
-  local status = defines.entity_status
-  local entities = p.surface.find_entities_filtered({
-    position = p.position,
-    radius = 48,
-    force = p.force,
-    name = {
-      "assembling-machine-1",
-      "assembling-machine-2",
-      "assembling-machine-3",
-      "boiler",
-      "stone-furnace",
-      "steel-furnace",
-      "electric-furnace",
-    },
-    limit = 512,
-  })
+  local entities = focus and { focus }
+    or p.surface.find_entities_filtered({
+      position = p.position,
+      radius = 48,
+      force = p.force,
+      name = supported,
+      limit = 512,
+    })
   for _, e in ipairs(entities) do
-    if not protected(e) then
+    if not protected(e, zones) then
       if e.type == "boiler" then
-        if not target and e.status == status.no_fuel and not e.to_be_deconstructed(e.force) then
+        if dry(e, focus and target or nil) and (focus or not target) then
           boiler = e
         end
       else
@@ -152,15 +210,7 @@ function O.scan(p, target)
       end
     end
   end
-  table.sort(choices, function(a, b)
-    if a.score ~= b.score then
-      return a.score > b.score
-    end
-    if a.dist ~= b.dist then
-      return a.dist < b.dist
-    end
-    return a.entity.unit_number < b.entity.unit_number
-  end)
+  table.sort(choices, rank)
   return choices, factories, boiler
 end
 return O

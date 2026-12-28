@@ -327,7 +327,7 @@ fn supervise_with_controls(
     };
     let _ = events.send(Event::Folder(directory.clone()));
     let startup = (|| {
-        notify(events, "Checking RCON and Factorio AI Bridge 0.5.0...");
+        notify(events, "Checking RCON and Factorio AI Bridge 0.6.0...");
         await_bridge(local.as_mut(), &rcon, cancel)?;
         notify(events, "正在同步建造模式到游戏…");
         sync_build_mode_to_game(&rcon, &request.preferences.build_mode, false)?;

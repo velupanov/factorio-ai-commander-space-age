@@ -10,7 +10,7 @@ key for your connection to the Mac. They do not contain a model API key.
    Keep the Mac awake with Commander running. The destination is in pair\mac.txt
    (TCP 28443 by default). Tailscale is optional for a separate VPN pairing.
 3. Press Win+R, enter %APPDATA%\Factorio\mods and copy just the inner
-   factorio_ai_bridge_0.5.0.zip there. Leave that zip compressed. For portable
+   factorio_ai_bridge_0.6.0.zip there. Leave that zip compressed. For portable
    Factorio use its own mods folder. Disable other copies of AI Bridge.
 4. In Steam, open Factorio > Properties > General > Launch Options. Add
    --enable-lua-udp 27200
@@ -46,12 +46,24 @@ Map and memory
    compare iron plate production and consumption over the last ten minutes."
    You can also ask about another explored surface, power networks, fluids,
    construction statistics or visible ore patches. Buildings can be inspected
-   at any distance. Repairs and pickup still need a nearby site and materials.
-   The audit and optimize shortcuts stay local.
+   at any distance. You can stay home for repairs on the same surface.
+   The audit shortcut checks nearby machines.
    Name a warehouse, save, reload, use /fai-link and ask for its name again.
    Chat belongs to this player and save. Older turns are summarized as the
    context fills. Recent messages and the visible transcript remain available.
    If a message alone exceeds the model limit, split it into smaller parts.
+
+Distant repairs
+   Type optimize distant or Оптимизируй вдали for a proposed trip. To pick
+   the exact machine, type optimize 777.5 130.5 using its real coordinates.
+   You can also ask for a plan in chat. With one suggested repair, "do it"
+   requests a fresh review. Check the target, materials and work shown.
+   When the optimization order is displayed, click Approve or type "do it",
+   "approve", "сделай это" or "выполняй". One approval starts that job.
+   A question such as "Do it?" cannot approve an order.
+   The engineer packs parts, walks there, uses local equipment, checks the
+   result and follows you again. Keep the game running on the same surface.
+   A blocked route or a changed machine can stop the job. Stop interrupts it.
 
 A first test
    1. Type follow me and approve. The engineer arrives empty-handed.
@@ -63,7 +75,7 @@ A first test
       Ask "How could I improve this?" when you only want advice.
 
 Autonomous work
-   One approval covers one local project and all its listed steps. Review
+   One approval covers one project and all its listed steps. Review
    the plan on the ground. Blue shows feeds, yellow shows electrical links,
    green marks machines and orange marks output. Cancel removes the preview.
    The engineer looks for stalled assemblers, furnaces, dry boilers and
@@ -82,6 +94,8 @@ Autonomous work
 
 More examples for the window
    optimize                         Inspect, plan and request approval
+   optimize distant                 Look for a repair beyond 48 tiles
+   optimize -340.5 710.5            Target an existing machine by position
    optimize electronic-circuit      Repair or expand circuit production
    bots optimize                    Require construction robots
    give iron-plate 5                Hand over your own items immediately

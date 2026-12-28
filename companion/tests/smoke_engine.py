@@ -30,11 +30,14 @@ with tempfile.TemporaryDirectory(dir=root / "dist") as temp:
             )
         )
     sp = mod / "modules/single_player.lua"
+    field_only = "--field-only" in sys.argv
     # The Lua global 'game' only becomes available when the game starts.
     harness = (
         (here / "engine.lua")
         .read_text()
         .replace("-- INSERT_LINES", (here / "lines.lua").read_text())
+        .replace("-- INSERT_FIELD", (here / "field.lua").read_text())
+        .replace("-- FIELD_ONLY", 'if phase=="craft" then field_start(s,c) return end' if field_only else "")
         .replace("-- INSERT_MODULE", sp.read_text().rstrip().removesuffix("return M"))
     )
     for kind in ("iron-plate", "steam"):
@@ -75,7 +78,7 @@ with tempfile.TemporaryDirectory(dir=root / "dist") as temp:
         ],
         capture_output=True,
         text=True,
-        timeout=140,
+        timeout=270,
         check=False,
     )
     if run.returncode or "COMMANDER_SMOKE_OK" not in run.stdout:
@@ -89,16 +92,19 @@ with tempfile.TemporaryDirectory(dir=root / "dist") as temp:
             "--benchmark",
             "/fixture/test.zip",
             "--benchmark-ticks",
-            "23000",
+            "16500" if field_only else "39000",
             "--benchmark-runs",
             "1",
         ],
         capture_output=True,
         text=True,
-        timeout=140,
+        timeout=270,
         check=False,
     )
-    if run.returncode or "TEAMMATE_LINE_OK" not in run.stdout or "FURNACE_REPAIR_OK" not in run.stdout:
+    checks = ["FIELD_APPROVAL_OK", "DISTANT_REPAIR_OK", "WALKED_HOME_OK"]
+    if not field_only:
+        checks += ["TEAMMATE_LINE_OK", "FURNACE_REPAIR_OK"]
+    if run.returncode or not all(check in run.stdout for check in checks):
         raise SystemExit(
             "\n".join(
                 line
@@ -106,6 +112,9 @@ with tempfile.TemporaryDirectory(dir=root / "dist") as temp:
                 if not line.startswith("Running update")
             )[-2500:]
         )
+    print(" ".join(checks))
+    if field_only:
+        sys.exit(0)
     print(
         "DIALOG_RELOAD_OK MAP_STATS_OK TEAMMATE_LINE_OK CONNECTED_LINE_OK AUTONOMOUS_WORK_OK ROBOT_PRODUCTION_OK LIVE_PROGRESS_OK FURNACE_REPAIR_OK"
     )

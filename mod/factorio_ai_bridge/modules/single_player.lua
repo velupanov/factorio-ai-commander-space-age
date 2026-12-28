@@ -9,7 +9,8 @@ local M = {}
 local port, session, owner, pending, last, queue, next_audit
 local handlers, listening, read_aloud, speech, last_poll, thinking
 local CHUNK = 48000
-local question, incoming
+local question, incoming, suggestion, compared
+local propose
 local function active()
   return owner and not game.is_multiplayer() and game.get_player(owner)
 end
@@ -70,14 +71,15 @@ local function refresh(p)
     read = read_aloud,
     listening = listening,
     status = status .. "   /   " .. Work.status(),
-    pending = linked and pending and ("Approve " .. pending.action .. "?    " .. math.ceil(
-      (pending.expires - game.tick) / 60
-    ) .. " s") or nil,
+    pending = linked and pending and ("Approve " .. pending.action .. (pending.site and (" at (%g, %g)"):format(
+      pending.center.x,
+      pending.center.y
+    ) or "") .. "?    " .. math.ceil((pending.expires - game.tick) / 60) .. " s") or nil,
   })
 end
 local function reset(index)
   Preview.clear()
-  question, incoming = nil, nil
+  question, incoming, suggestion, compared = nil, nil, nil, nil
   owner, queue, pending, session, last, port = index, {}, nil, nil, nil, nil
   listening, read_aloud, speech, last_poll, thinking = nil, false, nil, nil, nil
 end
@@ -102,6 +104,21 @@ local function approve(p)
   end
   say(p, ok and text or "I could not start that order. Check the site and engineer.")
 end
+-- Exact local messages only. The remote interface cannot invoke approval.
+local proceed = {
+  ["do it"] = true,
+  ["go ahead"] = true,
+  ["do that"] = true,
+  ["execute the plan"] = true,
+  ["сделай"] = true,
+  ["сделай это"] = true,
+  ["выполняй"] = true,
+  ["приступай"] = true,
+  ["делай"] = true,
+}
+local function execute_text(text)
+  return proceed[text:gsub("[%.!]+$", "")] == true
+end
 local function action(p, id, text)
   if id == "link" then
     if owner == p.index then
@@ -115,7 +132,7 @@ local function action(p, id, text)
     UI.clear(p)
     Dialog.clear(p)
   elseif id == "stop" then
-    pending = nil
+    pending, suggestion = nil, nil
     Preview.clear()
     queue = {}
     thinking = nil
@@ -125,7 +142,7 @@ local function action(p, id, text)
   elseif id == "approve" then
     approve(p)
   elseif id == "cancel" then
-    pending = nil
+    pending, suggestion = nil, nil
     Preview.clear()
     say(p, "Proposal cancelled.")
   elseif id == "read" then
@@ -141,6 +158,32 @@ local function action(p, id, text)
       return false
     end
     local cmd = #text <= 500 and command(text) or ""
+    if owner == p.index and execute_text(cmd) then
+      if pending then
+        UI.say(p, text, "You")
+        if pending.action == "optimize" then
+          return action(p, "approve")
+        end
+        say(p, "Review the displayed order and click Approve to run it.")
+        return true
+      elseif suggestion and not thinking and #queue == 0 then
+        local draft = suggestion
+        suggestion = nil
+        UI.say(p, text, "You")
+        if compared or draft.expires <= game.tick or draft.args.surface ~= p.surface.index then
+          say(p, "Please specify which machine to repair so I can prepare a fresh plan.")
+        elseif draft.site and not draft.site.valid then
+          say(p, "That machine no longer exists. Please request a new plan.")
+        else
+          -- A dry run is advice only. Refresh it for review, never start it here.
+          local ok, r = pcall(propose, handlers, p, draft.args, draft.site)
+          if not ok or not r.approval then
+            say(p, "I couldn't refresh that plan. Please recheck the site.")
+          end
+        end
+        return true
+      end
+    end
     local name, n = cmd:match("^give ([%w%-_]+) (%d+)$")
     if cmd == "clear" then
       return action(p, "clear")
@@ -177,8 +220,11 @@ function M.chat(e)
     local text = e.message
     if text:lower():match("^[@!]ai ") then
       text = text:sub(5)
-    elseif command(text:match("^%s*(.-)%s*$")) ~= "approve" then
-      return
+    else
+      local cmd = command(text:match("^%s*(.-)%s*$"))
+      if cmd ~= "approve" and not ((pending or suggestion) and execute_text(cmd)) then
+        return
+      end
     end
     action(active(), "send", text)
     return true
@@ -270,7 +316,9 @@ local function snapshot(player)
 end
 
 local errors = {
-  healthy = "No safe repair found nearby. Stand near a stalled assembler or specify which production line to expand.",
+  healthy = "No safe repair found. Specify an existing problem machine or a production line to expand.",
+  site_changed = "That location needs an owned, stalled assembler, furnace or dry boiler with a supported repair.",
+  no_distant = "No supported stalled machine found beyond 48 tiles on this surface.",
   splitter = "Research Logistics for splitters or request just one row.",
   line_range = "Choose a line anchor within 60 tiles.",
   grid = "I need a nearby powered electric pole. Check generation and connect a pole within 64 tiles.",
@@ -289,13 +337,17 @@ local errors = {
   range = "Use a nearby location within 512 tiles.",
   item = "Use a regular item and a whole count within bounds.",
 }
-local function propose(h, p, a)
+propose = function(h, p, a, expected)
   if pending and pending.expires > game.tick then
     return { error = "pending" }
   end
   pending = nil
   Preview.clear()
+  suggestion = nil
   local o, res = Work.prepare(h, p, a)
+  if expected and (not o or o.site ~= expected) then
+    return { error = "site_changed" }
+  end
   if not o then
     if res.feeds then
       UI.say(
@@ -319,7 +371,9 @@ local function propose(h, p, a)
   end
   res.approval = true
   Dialog.record(p, "Order preview (requires local approval)", o.description)
-  UI.say(p, o.description .. " Type approve or cancel within two game minutes.", "Order")
+  local instruction = o.action == "optimize" and " Type do it, approve or cancel within two game minutes."
+    or " Type approve or cancel within two game minutes."
+  UI.say(p, o.description .. instruction, "Order")
   refresh(p)
   return res
 end
@@ -345,6 +399,7 @@ local function dispatch(h, p, r, id, source)
     local event = table.remove(queue, 1)
     if event and event.question then
       question, thinking = event.question, game.tick
+      suggestion, compared = nil, false
       event.dialog = Dialog.cursor(p)
     end
     if not event and game.tick >= next_audit and not pending then
@@ -401,9 +456,41 @@ local function dispatch(h, p, r, id, source)
     assert(type(a.items) == "table" and #a.items <= 12)
     return Work.floor(p, a.items)
   end
+  if cmd == "repair_sites" then
+    return Work.sites(p, a)
+  end
   if cmd == "preview_optimization" then
-    -- Read-only preflight. It cannot change the pending order or place ghosts.
-    local _, result = Work.prepare(h, p, { action = "optimize", item = a.item, mode = a.mode })
+    local args = {
+      action = "optimize",
+      item = a.item,
+      mode = a.mode,
+      x = a.x,
+      y = a.y,
+      surface = a.surface,
+      distant = a.distant,
+      site_offset = a.site_offset,
+    }
+    local o, result = Work.prepare(h, p, args)
+    if o and question and not pending then
+      local e = o.site or o.destination or (o.line and o.line.target)
+      if e then
+        if suggestion then
+          compared = true
+        end
+        suggestion = {
+          site = e,
+          expires = game.tick + 7200,
+          args = {
+            action = "optimize",
+            item = o.item,
+            mode = a.mode,
+            x = e.position.x,
+            y = e.position.y,
+            surface = p.surface.index,
+          },
+        }
+      end
+    end
     return result
   end
   if cmd == "propose" then
