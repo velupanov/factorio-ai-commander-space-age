@@ -1,6 +1,7 @@
 -- A bill of materials is a plan. Only step() and handover() move real items.
 local util = require("modules.util")
 local Scanner = require("modules.scanner")
+local Factory = require("modules.factory_state")
 local M = {}
 local function spec(item)
   return { name = item, quality = "normal" }
@@ -38,9 +39,14 @@ function M.recipe(force, name, machine)
 end
 
 local function inventory(e, source)
+  if e.type == "character-corpse" then
+    return e.get_inventory(defines.inventory.character_corpse)
+  end
   if
     (source == "collect" and e.type ~= "container")
-    or (source == "factory" and (e.type == "assembling-machine" or e.type == "furnace"))
+    or (
+      source == "factory" and (e.type == "assembling-machine" or e.type == "furnace" or e.type == "mining-drill")
+    )
   then
     return e.get_output_inventory()
   end
@@ -71,11 +77,12 @@ local function nearby(p, order, source)
     type = types[source],
     limit = source == "factory" and 4096 or source == "belt" and 1024 or 256,
   })
-  if source == "factory" then
+  if source then
     local zones = Scanner.read_map_tags({ surface = p.surface.name }).no_ai
     local eligible = {}
     for _, e in ipairs(sites) do
-      local skip = e == order.exclude
+      local skip = not Factory.allowed(e)
+        or e == order.exclude
         or (order.protect and order.protect[e.unit_number])
         or e == order.station
         or (order.skip_site and util.dist(e.position, order.skip_site) <= order.radius)
@@ -100,6 +107,8 @@ local function nearby(p, order, source)
         e.surface == p.surface
         and e.force == p.force
         and util.dist(e.position, order.center) <= order.radius
+        and Factory.allowed(e)
+        and not Factory.protected(e, Scanner.read_map_tags({ surface = p.surface.name }).no_ai)
       then
         sites[#sites + 1] = e
       end
@@ -130,17 +139,123 @@ local function available(e, order, item)
   return math.max(0, total(e, order.source, item) - (keep and keep[item] or 0))
 end
 
+-- Local sources keep priority. Look farther only for outstanding items.
+-- Never use a second copy of a site already included at either end of a trip.
+local function visible(e, order, zones)
+  return e.valid
+    and Factory.allowed(e)
+    and e ~= order.exclude
+    and e ~= order.station
+    and not (order.protect and order.protect[e.unit_number])
+    and not (order.skip_site and util.dist(e.position, order.skip_site) <= order.radius)
+    and not Factory.protected(e, zones)
+end
+local function farther(p, order, item, seen, origin)
+  local list, scanning = Factory.sources(p, order.source, item)
+  if order.source == "collect" then
+    for _, e in pairs(storage.companion_outputs or {}) do
+      if e.valid and e.surface == p.surface and e.force == p.force then
+        list[#list + 1] = e
+      end
+    end
+  end
+  local picked, found, dist, example = 0, nil, nil, nil
+  local zones = Scanner.read_map_tags({ surface = p.surface.name }).no_ai
+  for _, e in ipairs(list) do
+    if not seen[e.unit_number or e] and visible(e, order, zones) then
+      local count = available(e, order, item)
+      if count > 0 then
+        local d = util.dist(origin, e.position)
+        if not found or d < dist then
+          found, dist = e, d
+          example = { name = e.name, x = e.position.x, y = e.position.y, count = count }
+        end
+        picked = picked + count
+      end
+    end
+  end
+  return picked, found, scanning, example
+end
+
+-- An empty output slot may be between batches. Follow a live, normal
+-- recipe for a bounded time. Never set or replace the producer's recipe.
+local function active_batch(p, order, item)
+  if order.source ~= "factory" and order.source ~= "collect" then
+    return
+  end
+  if order.batch_until and order.batch_until[item] and game.tick > order.batch_until[item] then
+    return
+  end
+  local zones = Scanner.read_map_tags({ surface = p.surface.name }).no_ai
+  local best, dist
+  for _, e in ipairs(Factory.producers(p, item)) do
+    if
+      visible(e, order, zones)
+      and e.surface == p.surface
+      and e.force == p.force
+      and e.is_crafting()
+      and not (order.reserve and order.reserve[e.unit_number] and order.reserve[e.unit_number][item])
+    then
+      local r, q = e.get_recipe()
+      if r and r.name == item and (not q or q.name == "normal") then
+        local d = util.dist(e.position, order.center)
+        if not best or d < dist then
+          best, dist = e, d
+        end
+      end
+    end
+  end
+  return best
+end
+
 -- Reserve every item once, including intermediate products shared between recipes.
+-- Supply an idle machine configured for exactly this recipe. Never change
+-- its recipe, inventory filters or settings. Prefer working lines above.
+local function configured(p, order, name)
+  if not order.handcraft or order.source ~= "factory" or order.fabricate then
+    return
+  end
+  local zones = Scanner.read_map_tags({ surface = p.surface.name }).no_ai
+  local best, distance
+  for _, e in ipairs(Factory.producers(p, name)) do
+    if
+      visible(e, order, zones)
+      and e.type == "assembling-machine"
+      and e.surface == p.surface
+      and e.force == p.force
+      and e.active
+      and e.energy > 0
+      and not e.is_crafting()
+      and e.get_output_inventory().is_empty()
+      and e.get_inventory(defines.inventory.crafter_input).is_empty()
+    then
+      local r, q = e.get_recipe()
+      local d = util.dist(e.position, order.center)
+      if
+        r
+        and r.name == name
+        and (not q or q.name == "normal")
+        and (not best or d < distance)
+        and M.recipe(p.force, name, e.name)
+      then
+        best, distance = e, d
+      end
+    end
+  end
+  return best
+end
+
+M.configured = configured
 local function plan_for(p, c, order, direct_only)
   local inv = c and c.get_main_inventory()
   local sites = order.source and nearby(p, order, order.source) or {}
   -- Prefer stock already at the worksite. Count overlapping chests only once.
-  local origin = {}
-  if order.source == "factory" and order.departure and not order.arrived then
-    local seen = {}
-    for _, e in ipairs(sites) do
-      seen[e.unit_number] = true
-    end
+  local origin, seen = {}, {}
+  for _, e in ipairs(sites) do
+    seen[e.unit_number] = true
+  end
+  local packing = order.source == "factory" and order.departure and not order.arrived
+  if packing then
     local home = {
       center = order.departure,
       radius = order.radius,
@@ -151,10 +266,12 @@ local function plan_for(p, c, order, direct_only)
     for _, e in ipairs(nearby(p, home, "factory")) do
       if not seen[e.unit_number] then
         origin[#origin + 1] = e
+        seen[e.unit_number] = true
       end
     end
   end
-  local plan = { missing = {}, pickup = {}, pack = {}, crafts = {}, direct = {} }
+  local plan =
+    { missing = {}, pickup = {}, pack = {}, crafts = {}, direct = {}, remote = {}, producing = {}, live = {} }
   local stock, crates, path, nodes = {}, {}, {}, 0
   local function need(name, n, make)
     nodes = nodes + 1
@@ -180,6 +297,21 @@ local function plan_for(p, c, order, direct_only)
         crates[name] = { site = count, home = extra }
       end
       local sources = crates[name]
+      if n > sources.site + sources.home and not sources.checked then
+        sources.checked = true
+        local nfar, _, scanning, example = farther(p, order, name, seen, c and c.position or p.position)
+        if nfar > 0 then
+          if packing then
+            sources.home = sources.home + nfar
+          else
+            sources.site = sources.site + nfar
+          end
+          plan.remote[name] = example
+        end
+        if scanning and n > sources.site + sources.home then
+          plan.searching = true
+        end
+      end
       local here = math.min(n, sources.site)
       sources.site = sources.site - here
       local pack = math.min(n - here, sources.home)
@@ -196,7 +328,16 @@ local function plan_for(p, c, order, direct_only)
     if n <= 0 then
       return
     end
-    local machine = order.fabricate and "assembling-machine-1" or "character"
+    if not make then
+      local producer = active_batch(p, order, name)
+      if producer then
+        plan.live[name] = producer
+        plan.producing[name] = (plan.producing[name] or 0) + n
+        return
+      end
+    end
+    local station = not direct_only and configured(p, order, name) or nil
+    local machine = station and station.name or order.fabricate and "assembling-machine-1" or "character"
     local r, yield = M.recipe(p.force, name, machine)
     if not direct_only and r and (order.fabricate or order.handcraft) and not path[name] then
       local count = math.ceil(n / yield)
@@ -205,7 +346,7 @@ local function plan_for(p, c, order, direct_only)
         need(ing.name, ing.amount * count)
       end
       path[name] = nil
-      plan.crafts[#plan.crafts + 1] = { recipe = name, count = count }
+      plan.crafts[#plan.crafts + 1] = { recipe = name, count = count, station = station, fixed = station ~= nil }
       stock[name] = stock[name] + count * yield - n
     else
       plan.missing[name] = (plan.missing[name] or 0) + n
@@ -281,13 +422,17 @@ end
 function M.supplies(p, c, items)
   local result = { engineer = {}, chests = {} }
   local sites = nearby(p, { center = p.position, radius = 48 }, "fetch")
+  local seen = {}
+  for _, e in ipairs(sites) do
+    seen[e.unit_number] = true
+  end
   for _, item in ipairs(items) do
     if M.simple(item) then
       local count = 0
       for _, e in ipairs(sites) do
         count = count + total(e, "fetch", item)
       end
-      result.chests[item] = count
+      result.chests[item] = count + farther(p, { source = "fetch" }, item, seen, p.position)
       result.engineer[item] = amount(c and c.get_main_inventory(), item)
     end
   end
@@ -336,9 +481,6 @@ function M.deliver(a, t, go)
   if not e or not e.valid or c.surface ~= e.surface or c.force ~= e.force then
     return "failed", "destination lost"
   end
-  if game.tick > t.deadline then
-    return "failed", "timed out walking to destination"
-  end
   if util.dist(c.position, e.position) > c.reach_distance - 0.5 then
     if go(a, t, e.position, math.max(1, c.reach_distance - 1)) == "failed" then
       return "failed", "destination unreachable"
@@ -382,20 +524,27 @@ function M.step(a, t, go)
   if left <= 0 then
     return "done"
   end
-  if game.tick > t.deadline then
-    return "failed", "timed out walking to supplies"
+  if
+    t.await_batch
+    and (not t.site or not t.site.valid or t.site.force ~= c.force or t.site.surface ~= c.surface)
+  then
+    return "done"
   end
   if inv.get_insertable_count(spec(t.item)) == 0 then
     return "failed", "backpack full"
   end
   local e = t.site
-  if not e or not e.valid or c.surface ~= e.surface or e.force ~= c.force then
+  if not e or not e.valid or c.surface ~= e.surface or not Factory.ours(e, c.force) then
     t.site, t.walking = nil, nil
     for _, v in ipairs(nearby(c, t, t.source)) do
       if not t.skip[v.unit_number] and available(v, t, t.item) > 0 then
         e, t.site = v, v
         break
       end
+    end
+    if not t.site then
+      local _, remote = farther(c, t, t.item, t.skip, c.position)
+      e, t.site = remote, remote
     end
     if not t.site then
       if next(t.skip) then
@@ -407,11 +556,37 @@ function M.step(a, t, go)
   end
   if util.dist(c.position, e.position) > c.reach_distance - 0.5 then
     if go(a, t, e.position, math.max(1, c.reach_distance - 1)) == "failed" then
-      t.skip[e.unit_number], t.site = true, nil
+      if t.await_batch then
+        return "failed", "production site unreachable"
+      end
+      t.skip[e.unit_number or e], t.site = true, nil
     end
     return "running"
   end
   t.walking = nil
+  if not visible(e, t, Scanner.read_map_tags({ surface = c.surface.name }).no_ai) then
+    t.site = nil
+    return "running"
+  end
+  if t.await_batch then
+    local r, q = e.get_recipe()
+    if not r or r.name ~= t.item or (q and q.name ~= "normal") then
+      return "done"
+    end
+    if available(e, t, t.item) == 0 then
+      -- Only stalled production has a budget. A walk can take as long as needed.
+      t.arrived = t.arrived or game.tick
+      if game.tick - t.arrived > 3600 then
+        if t.batch_until then
+          t.batch_until[t.item] = game.tick - 1
+        end
+        return "done"
+      end
+      return e.is_crafting() and "running" or "done"
+    end
+    move(e.get_output_inventory(), inv, t.item, math.min(left, available(e, t, t.item)))
+    return "done"
+  end
   if t.source == "belt" or e.type == "transport-belt" then
     local take = math.min(left, available(e, t, t.item))
     for i = 1, 2 do
@@ -432,9 +607,6 @@ function M.fabricate(a, t, go)
   if not e or not e.valid or c.surface ~= e.surface or c.force ~= e.force then
     return "failed", "workshop lost"
   end
-  if game.tick > t.deadline then
-    return "failed", "assembly timed out, check workshop power"
-  end
   if util.dist(c.position, e.position) > c.reach_distance - 0.5 then
     if go(a, t, e.position, math.max(1, c.reach_distance - 1)) == "failed" then
       return "failed", "workshop unreachable"
@@ -442,13 +614,34 @@ function M.fabricate(a, t, go)
     return "running"
   end
   local inv = c.get_main_inventory()
+  t.production_start = t.production_start or game.tick
+  if game.tick - t.production_start > 10800 then
+    return "failed", "assembly timed out, check workshop power"
+  end
   local input = e.get_inventory(defines.inventory.crafter_input)
   local output = e.get_output_inventory()
   if not t.loaded then
-    if not input.is_empty() or not output.is_empty() or e.is_crafting() or e.get_recipe() then
+    if t.fixed then
+      local r, q = e.get_recipe()
+      if
+        not r
+        or r.name ~= t.recipe
+        or (q and q.name ~= "normal")
+        or not e.active
+        or e.energy <= 0
+        or not Factory.allowed(e)
+        or Factory.protected(e, Scanner.read_map_tags({ surface = c.surface.name }).no_ai)
+      then
+        return "done"
+      end
+    end
+    if not input.is_empty() or not output.is_empty() or e.is_crafting() or (not t.fixed and e.get_recipe()) then
+      if t.fixed then
+        return "done"
+      end
       return "failed", "workshop changed"
     end
-    local r, yield = M.recipe(c.force, t.recipe, "assembling-machine-1")
+    local r, yield = M.recipe(c.force, t.recipe, e.name)
     if not r then
       return "failed", "workshop recipe locked"
     end
@@ -463,7 +656,9 @@ function M.fabricate(a, t, go)
     if n < 1 then
       return "failed", "workshop ingredients missing"
     end
-    e.set_recipe(t.recipe)
+    if not t.fixed then
+      e.set_recipe(t.recipe)
+    end
     if not e.get_recipe() or e.get_recipe().name ~= t.recipe then
       return "failed", "workshop recipe rejected"
     end
@@ -476,14 +671,23 @@ function M.fabricate(a, t, go)
     end
     t.loaded = n * yield
     t.batch = t.loaded
+    if t.fixed then
+      t.dispatched = true
+      return "done"
+    end
     return "running"
   end
   if not e.get_recipe() or e.get_recipe().name ~= t.recipe then
     return "failed", "workshop recipe changed"
   end
   t.loaded = t.loaded - move(output, inv, t.recipe, t.loaded)
+  if t.fixed and (t.loaded <= 0 or (not e.is_crafting() and input.is_empty() and output.is_empty())) then
+    return "done"
+  end
   if t.loaded <= 0 and not e.is_crafting() and input.is_empty() and output.is_empty() then
-    e.set_recipe(nil)
+    if not t.fixed then
+      e.set_recipe(nil)
+    end
     return "done"
   end
   return "running"

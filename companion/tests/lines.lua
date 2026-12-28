@@ -64,7 +64,7 @@ local function build_line(c, order, phase)
   for k, n in pairs(r.need) do
     assert(c.insert({ name = k, count = n }) == n)
   end
-  local text = Work.begin(handlers, desktop, o)
+  local text = Work.begin(handlers, desktop, o, true)
   assert(storage.companion_work and storage.companion_work.order, text)
   storage.results = o.line.outputs
   storage.test_phase = phase
@@ -90,9 +90,9 @@ local function test_lines(s, c, phase)
     assert(o, api.table_to_json(r))
     assert(o.reserve[storage.box.unit_number]["iron-plate"] == 4)
     storage.box.get_inventory(defines.inventory.chest).clear()
-    assert(Work.begin(handlers, desktop, o):find("changed"))
+    assert(Work.begin(handlers, desktop, o, true):find("changed"))
     storage.box.destroy()
-    assert(Work.begin(handlers, desktop, o):find("changed"))
+    assert(Work.begin(handlers, desktop, o, true):find("changed"))
     local box = s.create_entity({ name = "iron-chest", position = { 111.5, 129.5 }, force = desktop.force })
     box.insert({ name = "iron-plate", count = 200 })
     box.insert({ name = "copper-plate", count = 200 })
@@ -202,7 +202,7 @@ local function test_lines(s, c, phase)
     )
     assert(c.get_main_inventory().is_empty())
     assert(storage.target.products_finished == 0)
-    local text = Work.begin(handlers, desktop, o)
+    local text = Work.begin(handlers, desktop, o, true)
     assert(storage.companion_work and storage.companion_work.order, text)
     storage.results = o.line.outputs
     storage.workshop = o.station_site
@@ -265,7 +265,7 @@ local function test_lines(s, c, phase)
     log("BOT OPTIMIZATION " .. o.description)
     Preview.show(desktop, o)
     Preview.clear()
-    local text = Work.begin(handlers, desktop, o)
+    local text = Work.begin(handlers, desktop, o, true)
     assert(storage.companion_work.order, text)
     storage.results = o.line.outputs
     storage.test_phase = "bots_completed"
@@ -294,7 +294,7 @@ local function test_lines(s, c, phase)
       assert(c.insert({ name = k, count = n }) == n)
     end
     storage.results = o.line.outputs
-    assert(Work.begin(handlers, desktop, o):find("Starting"))
+    assert(Work.begin(handlers, desktop, o, true):find("Starting"))
     storage.test_phase = "restored_furnace"
   elseif phase == "restored_furnace" then
     verify_line(s, "iron-plate")

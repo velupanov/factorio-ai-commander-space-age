@@ -10,7 +10,7 @@ key for your connection to the Mac. They do not contain a model API key.
    Keep the Mac awake with Commander running. The destination is in pair\mac.txt
    (TCP 28443 by default). Tailscale is optional for a separate VPN pairing.
 3. Press Win+R, enter %APPDATA%\Factorio\mods and copy just the inner
-   factorio_ai_bridge_0.7.0.zip there. Leave that zip compressed. For portable
+   factorio_ai_bridge_0.8.0.zip there. Leave that zip compressed. For portable
    Factorio use its own mods folder. Disable other copies of AI Bridge.
 4. In Steam, open Factorio > Properties > General > Launch Options. Add
    --enable-lua-udp 27200
@@ -31,9 +31,11 @@ Close hides the window while the engineer keeps working.
 
 Type a message and use Enter or Send. Use + for a multiline draft and click
 Send when ready. Older and Newer page through chat and long answers.
-Click Approve or type approve for the displayed job. One order
-is pending at a time for two minutes of simulation. Cancel discards it. Stop
-interrupts work and following. Previously placed buildings and ghosts stay.
+Routine work starts directly. Approve is for removals, obstacle clearing and
+changes to existing equipment, including a new feed to an existing machine
+or a recipe change. Stocking, refueling and gathering are routine. One review
+can wait for two game minutes. Cancel discards it. Stop clears active and
+queued work. Existing buildings and ghosts remain.
 You can also use /fai-ask TEXT, /fai-approve, /fai-cancel and /fai-stop.
 
 Write in any language your model understands. Replies follow your latest
@@ -96,16 +98,16 @@ Redesigning an existing line
    trains and pipes stay in place.
 
 A first test
-   1. Type follow me and approve. The engineer arrives empty-handed.
-   2. Type craft iron-gear-wheel 3 and approve. This takes six iron plates.
+   1. Type follow me. The engineer arrives empty-handed.
+   2. Type craft iron-gear-wheel 3. This takes six iron plates.
    3. Put plates in a nearby chest, or stand close and press Give missing.
       The engineer picks up real items and crafts them, then follows you.
    4. Stand near an idle assembler that has a recipe. Type optimize or
-      "Оптимизируй производство". Review the proposed work, then approve.
+      "Оптимизируй производство". Approve only if prompted.
       Ask "How could I improve this?" when you only want advice.
 
 Autonomous work
-   One approval covers one project and all its listed steps. Review
+   When prompted, one approval covers one project and its steps. Review
    the plan on the ground. Blue shows feeds, yellow shows electrical links,
    green marks machines and orange marks output. Cancel removes the preview.
    The engineer looks for stalled assemblers, furnaces, dry boilers and
@@ -123,7 +125,7 @@ Autonomous work
    automatically. Give missing works while the engineer is waiting.
 
 More examples for the window
-   optimize                         Inspect, plan and request approval
+   optimize                         Inspect and start or display a review
    optimize distant                 Look for a repair beyond 48 tiles
    optimize -340.5 710.5            Target an existing machine by position
    optimize electronic-circuit      Repair or expand circuit production
@@ -152,7 +154,7 @@ Connected lines
    and a pole on a working grid (64 tiles). Leave free land for the line.
    Request one to six rows. Omit coordinates for automatic siting, or give
    an anchor within 60 tiles. Check the planned sources and parts first.
-   Approved connections draw continuously and can slow other machines.
+   New connections draw continuously and can slow other machines.
    Keep the feeds supplied. A chest can run empty.
 
    The engineer uses real materials, filtered inserters, belts and poles.
@@ -171,12 +173,34 @@ Connected lines
 A bots order places ghosts only when one network with construction robots
 covers the entire site. Robots still need the parts to finish.
 
-Supply searches use normal-quality materials within 48 tiles of the original
-order. Ordinary chests and provider or storage chests are eligible. Disable
-automatic supply or crafting in the mod settings if you prefer. This also
-restricts automatic pickup or parts manufacturing for line projects.
-While waiting for parts, the engineer can take one side order to fetch, craft,
-collect, use a belt or build a line, then resume the original job.
+Tasks and stock
+   Type tasks or задачи to see the saved work list. Keep sending jobs.
+   One engineer walks while assemblers, robots and output checks can run
+   independently. Up to 32 jobs fit in a single model request. The game
+   rechecks the whole surface for supplies. No pickup radius or walking
+   deadline applies. Blocked routes, protected areas and other planets
+   still limit access. Matching powered assemblers come before handcrafting.
+   Disable auto-supply or auto-crafting in settings to restrict this.
+
+Blueprints
+   Hold a configured blueprint or select a page in a book. Try these commands.
+   blueprint mark 140 30       Place just the ghosts on clear charted land
+   blueprint build             Place nearby and build together
+   blueprint build 140 30 slot 4   Use the fourth backpack slot
+   blueprint help              Help with existing ghosts within 48 tiles
+   blueprint off / blueprint on    Toggle future automatic assistance
+   After linking, simply pasting a blueprint starts shared work. The queue
+   survives a save and reload. Your own placements and those made by robots
+   count too. Cancelled ghosts stay cancelled. Commands stamp up to 500
+   buildings, without tiles. You or the bots handle modules and special
+   qualities. Robots can claim ghosts even when you only request a layout.
+
+Travel and recovery
+   Normal damage cannot kill the engineer. Long trips can use an empty seat
+   on an existing automatic train. He gets off at rest. Schedules stay intact.
+   Type recover or забери вещи to retrieve stacks from the nearest eligible
+   character corpse. Add X and Y for one location. Keep empty slots for
+   handoff. Type recover again to resume an interrupted return.
 
 Voice and history
    Dictate starts one local Windows recognition attempt. Wait for the relay,
@@ -187,7 +211,7 @@ Voice and history
    Russian desktop voice. No microphone audio goes to the Mac.
    Long replies are displayed in chat. Voice playback is for short replies.
    Clear erases chat and its summary in this save, any draft, pending messages
-   and approval. It resets the Mac conversation. Approved work continues.
+   and approval. It resets the Mac conversation. Started and queued work continues.
    Earlier saves, backups and the game's own console history are separate.
 
 Local power and production alerts run without AI. The Mac can send your typed
@@ -196,4 +220,4 @@ selected map and factory measurements to OpenAI. Keep personal details and crede
 Only use this setup on a trusted PC. Other local apps can access localhost UDP.
 
 Use /fai-unlink to disconnect the save and close the relay window to quit.
-Unlinking does not undo approved jobs. No second game, server or RCON needed.
+Unlinking leaves current jobs running. No second game, server or RCON needed.

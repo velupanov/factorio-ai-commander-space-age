@@ -192,31 +192,25 @@ function M.smoke()
   assert(send("reply", { message = "test" }).sent)
   assert(send("research_now") == false)
   assert(send("build") == false)
-  assert(send("propose", { action = "spawn" }).approval == true)
-  assert(w.actions.visible)
-  assert(w.activity.visible and w.activity.phase.caption == "Awaiting approval")
-  click(w.compose.fai_chat_mic)
-  local listen = assert(send("poll").listen)
-  assert(not send("poll", { voice = { id = listen, draft = "approve" } }).event)
-  assert(field.text == "approve" and #send("engineers") == 0)
-  field.text = ""
-  cmd("approve", "wrong")
-  assert(#send("engineers") == 0)
+  assert(send("propose", { action = "spawn" }).error == "no_request")
   assert(send("approve") == false)
-  local before = pending
-  assert(send("factory_floor", { items = { "iron-plate" } }).stock)
-  assert(not send("preview_optimization", { action = "stop" }).approval and before == pending)
-  assert(send("propose", { action = "follow" }).error == "pending")
-  click(w.actions.fai_chat_approve)
-  assert(not w.actions.visible and not w.activity.visible)
-  assert(#send("engineers") == 1)
+  local function order(args)
+    cmd("ask", "please " .. args.action)
+    local event = assert(send("poll"))
+    assert(event.context.catalog and event.context.teammate.selective_approval)
+    local res = assert(send("propose", args))
+    assert(send("reply", { message = "received" }).sent)
+    return res
+  end
+  assert(order({ action = "spawn" }).started)
+  assert(not pending and not w.actions.visible and #send("engineers") == 1)
   local c = A.entity_of("main")
   assert(c and c.get_main_inventory().is_empty())
-  assert(send("propose", { action = "follow" }).approval)
-  cmd("ask", "ОДОБРЯЮ")
-  assert(pending == nil and not send("poll").event)
-  cmd("approve")
-  assert(send("engineers")[1].queue == 1)
+  assert(order({ action = "follow" }).started)
+  assert(not pending and send("engineers")[1].queue == 1)
+  assert(send("factory_floor", { items = { "iron-plate" } }).stock)
+  assert(not send("preview_optimization", { action = "stop" }).approval and not pending)
+  log("ROUTINE_START_OK")
   local e = { action = "solar", entities = { { n = "solar-panel", x = 12.5, y = 12.5 } } }
   for _, o in
     pairs(
@@ -244,15 +238,35 @@ function M.smoke()
   }) do
     f.recipes[name].enabled = true
   end
-  local result = send("propose", e)
-  assert(result and result.approval and result.need["solar-panel"] == 1, api.table_to_json({ r = result }))
+  local tree = assert(s.create_entity({ name = "tree-01", position = { 12.5, 12.5 } }))
+  local result = order(e)
+  assert(result.approval and result.review_reasons[1] == "clear" and not result.started, api.table_to_json(result))
+  assert(w.actions.visible and w.activity.phase.caption == "Awaiting approval")
+  click(w.compose.fai_chat_mic)
+  local listen = assert(send("poll").listen)
+  assert(not send("poll", { voice = { id = listen, draft = "approve" } }).event)
+  assert(field.text == "approve" and pending and not storage.companion_work.order)
+  field.text = ""
+  cmd("approve", "wrong")
+  assert(not storage.companion_work.order and pending)
+  assert(send("approve") == false)
   cmd("cancel")
   cmd("approve")
-  assert(not storage.companion_work.order)
-  assert(send("propose", e).approval)
+  assert(not storage.companion_work.order and tree.valid)
+  assert(order(e).approval)
   game.tick = game.tick + 7201
   cmd("approve")
-  assert(not storage.companion_work.order)
+  assert(not storage.companion_work.order and tree.valid)
+  assert(order(e).approval)
+  click(w.actions.fai_chat_approve)
+  assert(storage.companion_work.order and not pending)
+  cmd("stop")
+  tree.destroy()
+  local basic = order(e)
+  assert(basic.started and not basic.approval and basic.need["solar-panel"] == 1, api.table_to_json(basic))
+  assert(not pending and not w.actions.visible and storage.companion_work.order)
+  cmd("stop")
+  log("CLEARANCE_REVIEW_OK")
   e.mode = "bots"
   assert(send("propose", e).error == "robots")
   assert(s.count_entities_filtered({ type = "entity-ghost" }) == 0)
@@ -282,9 +296,9 @@ function M.smoke()
       spec.y = spec.y + y
       f.recipes[spec.n].enabled = true
     end
-    local proposal = send("propose", { action = action, entities = specs })
-    assert(proposal and proposal.approval, api.table_to_json({ result = proposal }))
-    cmd("cancel")
+    local proposal = order({ action = action, entities = specs })
+    assert(proposal and proposal.started and not pending, api.table_to_json({ result = proposal }))
+    cmd("stop")
   end
   check_block("iron-plate", api.json_to_table([==[@@iron-plate@@]==]), -38, 10)
   check_block("steam", api.json_to_table([==[@@steam@@]==]), 15, -40)
@@ -333,8 +347,7 @@ function M.smoke()
     assert(send("map_chunks", {}).total >= 0)
     assert(send("map_area", { x = 0, y = 0 }).total >= 0)
   end
-  assert(send("propose", { action = "belt", item = "copper-plate", count = 1 }).approval)
-  cmd("approve")
+  assert(order({ action = "belt", item = "copper-plate", count = 1 }).started)
   for i = 1, 5 do
     step()
   end
@@ -343,15 +356,14 @@ function M.smoke()
   chest.insert({ name = "coal", count = 4 })
   local supply = send("supplies", { items = { "coal", "iron-plate" } })
   assert(supply.chests.coal == 4)
-  assert(send("propose", { action = "refuel", item = "coal", count = 4 }).approval)
-  cmd("approve")
+  assert(order({ action = "refuel", item = "coal", count = 4 }).started)
   for i = 1, 10 do
     step()
   end
   assert(boiler.get_fuel_inventory().get_item_count("coal") == 4 and chest.get_item_count("coal") == 0)
-  local craft = assert(send("propose", { action = "craft", item = "iron-gear-wheel", count = 3 }))
+  local craft = assert(order({ action = "craft", item = "iron-gear-wheel", count = 3 }))
   assert(craft.missing["iron-plate"] == 2, api.table_to_json(craft))
-  cmd("approve")
+  assert(craft.started and not pending)
   for i = 1, 6 do
     step()
   end
@@ -366,8 +378,7 @@ function M.smoke()
   assert(c.crafting_queue_size > 0)
   refresh(desktop)
   assert(w.activity.gauge.visible and w.activity.gauge.value >= 0 and w.activity.phase.caption:find("Step 2 of 2"))
-  assert(send("propose", { action = "stop" }).approval)
-  cmd("cancel")
+  assert(send("propose", { action = "stop" }).error == "no_request")
   for i = 1, 85 do
     UI.say(desktop, "message " .. i)
   end
@@ -397,13 +408,29 @@ function M.smoke()
   Dialog.record(desktop, "One", "Old")
   Dialog.record(desktop, "Сохрани", "Рецепт")
   Dialog.compact(desktop, 1, "First")
-  storage.test_phase = "craft"
+  -- Create while crafting, then save. No active link or confirmation token
+  -- is restored. The live ghost and an additional job must both survive.
+  chest.insert({ name = "wooden-chest", count = 1 })
+  local later = assert(Work.prepare(handlers, desktop, { action = "fetch", item = "wooden-chest", count = 1 }))
+  local _, started, place = Work.begin(handlers, desktop, later)
+  assert(started and place == 1)
+  local g = assert(
+    s.create_entity({ name = "entity-ghost", inner_name = "wooden-chest", position = { -3.5, 2.5 }, force = f })
+  )
+  desktop.is_cursor_blueprint = function()
+    return true
+  end
+  M.before_build({ tick = 0, position = g.position, player_index = 1 })
+  M.player_built({ tick = 0, entity = g, player_index = 1 })
+  storage.test_phase = "restore_work"
   log("COMMANDER_SMOKE_OK")
 end
 
 -- INSERT_LINES
 -- INSERT_FIELD
 -- INSERT_REDESIGN
+-- INSERT_STOCK
+-- INSERT_RAIL
 real_script.on_nth_tick(5, function()
   local s = _G.game.surfaces[1]
   desktop.index, desktop.name, desktop.position = 1, "Alice", { x = 0, y = 0 }
@@ -413,7 +440,24 @@ real_script.on_nth_tick(5, function()
   end
   local c = A.entity_of("main")
   local phase = storage.test_phase
+  if phase == "restore_work" and not storage.restored then
+    assert(not pending and not session and #Work.snapshot().tasks == 3)
+    assert(storage.companion_blueprints.queue[1].rows[1].ghost.valid)
+    storage.restored = true
+  end
   -- FIELD_ONLY
+  if phase == "begin_rail" then
+    rail_start(s, c)
+    return
+  end
+  if phase == "begin_stock" then
+    stage_stock(s, c)
+    return
+  end
+  if phase:find("^stock_") then
+    desktop.position = storage.test_leader.position
+    Factory.tick(desktop)
+  end
   if phase:find("^field_") or phase:find("^red_") then
     desktop.position = storage.test_leader.position
   end
@@ -426,7 +470,25 @@ real_script.on_nth_tick(5, function()
     storage.last_report = text
     log(text)
   end
+  if phase:find("^rail_") then
+    return rail_test(s, c, phase, say)
+  end
   Work.tick(handlers, desktop, say)
+  if phase:find("^stock_") then
+    test_stock(s, c, phase)
+    return
+  end
+  if phase == "restore_work" then
+    if storage.companion_work.order or #Work.snapshot().tasks > 0 then
+      return
+    end
+    local built = assert(s.find_entity("wooden-chest", { -3.5, 2.5 }))
+    assert(c.get_item_count("wooden-chest") == 0)
+    built.destroy()
+    storage.test_phase = "craft"
+    log("SAVED_QUEUE_OK")
+    return
+  end
   if phase == "red_missing" then
     local o = assert(storage.companion_work.order)
     assert(o.site.valid and not o.rebuilt)

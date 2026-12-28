@@ -19,6 +19,8 @@ local function explored(p, s)
   return false
 end
 
+World.explored = explored
+
 function World.surface(p, a)
   if not a.surface then
     return p.surface

@@ -4,6 +4,7 @@ local Q = require("modules.event_queue")
 local B = require("modules.builder")
 
 local A = {}
+local Ride = require("modules.train_ride")
 
 local NATURAL_TYPES = { "tree", "plant", "simple-entity" }
 local CONTAINER_TYPES = { "container", "logistic-container", "infinity-container" }
@@ -438,6 +439,7 @@ end
 
 function A.clear(id)
   local a = get(id)
+  if a.ride then a.ride.cancel = true end
   a.tasks = {}
   a.task = nil
   a.mining = nil
@@ -599,7 +601,7 @@ local function walk_step(a)
   local st = a.stuck
   if tick - st.tick >= 30 then
     local moved = util.dist(p, st)
-    local stalled = tick - (a.best_tick or tick) >= 480
+    local stalled = not (a.task and a.task.journey and moved >= 0.3) and tick - (a.best_tick or tick) >= 480
     if moved < 0.3 or stalled then
       if stalled then
         a.best_tick = tick
@@ -615,7 +617,7 @@ local function walk_step(a)
           nb = b; break
         end
       end
-      if nb and not (a.task and a.task.journey) then
+      if nb and not a.companion and not (a.task and a.task.journey) then
         a.obstacle = { target = nb, left = mining_ticks(c, nb) }
         st.count = 0
       elseif st.count == 2 then
@@ -669,7 +671,7 @@ local function walk_step(a)
   return "walking"
 end
 
-local function go(a, t, pos, radius)
+local function walk(a, t, pos, radius)
   if not t.walking or not a.goal then
     set_goal(a, pos, radius)
     t.walking = true
@@ -681,6 +683,13 @@ end
 
 ---------------------------------------------------------------------------
 ---------------------------------------------------------------------------
+
+local function go(a, t, pos, radius)
+  if a.companion and (t.mate or t.mate_follow) and (t.journey or t.mate_follow) then
+    return Ride.go(a, t, pos, radius, walk, clear_walk)
+  end
+  return walk(a, t, pos, radius)
+end
 
 local GUN_ORDER = { "submachine-gun", "pistol" }
 local AMMO_ORDER = { "uranium-rounds-magazine", "piercing-rounds-magazine", "firearm-magazine" }
@@ -1030,12 +1039,12 @@ function steps.follow(a, t)
   local pl = game.get_player(t.player)
   if not pl or not pl.connected then return "failed", "player_offline" end
   t.until_tick = t.until_tick or (game.tick + (t.ticks or 18000))
-  if game.tick >= t.until_tick then return "done" end
+  if game.tick >= t.until_tick and not t.mate_follow then return "done" end
   local c = a.entity
   if pl.surface ~= c.surface then return "failed", "surface_mismatch" end
   local d = t.distance or 4
   if util.dist(c.position, pl.position) > d + 2 or t.walking then
-    if t.walking and a.goal and util.dist(a.goal, pl.position) > 3 then t.walking = nil end
+    if not t.rail and t.walking and a.goal and util.dist(a.goal, pl.position) > 3 then t.walking = nil end
     go(a, t, pl.position, d)
   else
     a.state = "IDLE"
@@ -1911,6 +1920,10 @@ function steps.build(a, t)
       t.clear[#t.clear] = nil
       return "running"
     end
+    if not B.clearance_allowed(job, { target }) then
+      t.clear = nil
+      return "running"
+    end
     local r = do_mining(a, t, target)
     if r == "mined" or r == "failed" then t.clear[#t.clear] = nil end
     return "running"
@@ -2526,7 +2539,13 @@ local function agent_tick(a)
     return
   end
 
-  if (game.tick + a.spawned_tick) % 120 == 0 then
+  if a.companion then
+    if c.destructible then c.destructible = false end
+    if a.ride and Ride.tick(a) then return end
+  end
+  local work = a.companion and storage.companion_work
+  if (game.tick + a.spawned_tick) % 120 == 0 and not storage.companion_return
+      and not (work and work.order and work.order.recovery) then
     auto_equip(c)
   end
   if (game.tick + a.spawned_tick) % 15 == 0 then

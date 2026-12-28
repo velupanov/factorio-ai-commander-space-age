@@ -114,7 +114,15 @@ function P.describe(o, c, a, pending)
     step = 1
   end
   local inv = c and c.get_main_inventory()
-  if stage == "traveling" then
+  if stage == "searching" then
+    r.detail = "Checking chests, production and belts across this surface"
+  elseif stage == "returning_parts" then
+    r.detail = ("Returning to (%g, %g) with parts   /   %d tiles away"):format(
+      o.center.x,
+      o.center.y,
+      math.ceil(util.dist(c.position, o.center))
+    )
+  elseif stage == "traveling" then
     step = journey
     local left = math.ceil(util.dist(c.position, o.center))
     r.ratio = math.min(1, math.max(0, 1 - left / math.max(1, o.travel_start)))
@@ -128,6 +136,9 @@ function P.describe(o, c, a, pending)
     local start = t.initial or 0
     local target = t.site and t.site.valid and t.site.position
     count(r, S.amount(inv, t.item) - start, t.target - start, t.item .. at(target))
+    if target then
+      r.detail = r.detail .. ("    /    %d tiles away"):format(math.ceil(util.dist(c.position, target)))
+    end
   elseif stage == "monitoring" then
     step = journey + 2
     r.detail = ("Measuring baseline for %.0f seconds"):format(o.window / 60)
@@ -197,6 +208,31 @@ function P.describe(o, c, a, pending)
   r.path = list[step + 1] and "Next    " .. table.concat(list, "  >  ", step + 1) or "Final step"
   if o.parent then
     r.path = "Resume afterwards    " .. title(o.parent)
+  end
+  if o.project then
+    local q = o.project
+    r.title = ("Shared blueprint   /   %d of %d built"):format(q.built, q.total)
+    r.phase = stage == "waiting" and "Waiting for supplies"
+      or stage == "assisting" and "Waiting for access or robots"
+      or stage == "positioning" and "Walking to ghost"
+      or stage == "assembling" and "Building together"
+      or stage
+    r.path = o.target and (o.target.name .. at(o.target.pos)) or "Checking remaining ghosts"
+    r.ratio = q.built / math.max(1, q.total)
+  end
+  if o.recovery then
+    r.title = "Recover belongings"
+    r.phase = stage == "carrying" and "Bringing items back"
+      or stage == "handoff" and "Free backpack slots"
+      or "Walking to the body"
+    r.detail = ("Carrying %d stacks"):format(#o.cargo)
+    r.path = "Return items to you"
+  end
+  if a and a.ride then
+    r.phase = "Riding the train"
+    r.detail = a.ride.to.valid and ("Getting off" .. at(a.ride.to.position)) or "Waiting for a safe stop"
+  elseif t.rail then
+    r.phase = t.rail.wait and "Waiting for a train" or "Walking to the station"
   end
   return r
 end

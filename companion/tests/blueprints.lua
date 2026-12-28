@@ -1,0 +1,159 @@
+local function test_blueprints(s, c, phase, call)
+  local t = storage.stock_test
+  local function request(op, x, y)
+    action(desktop, "send", "blueprint " .. op)
+    assert(call("poll").event.question)
+    local r = call("propose", { action = "blueprint", op = op, x = x, y = y })
+    call("reply", { message = "Blueprint test" })
+    return r
+  end
+  if t.stack.valid then
+    desktop.cursor_stack = t.stack[1]
+  end
+  desktop.is_cursor_blueprint = function()
+    return true
+  end
+  local function ghost(name, x, y)
+    return assert(
+      s.create_entity({ name = "entity-ghost", inner_name = name, position = { x, y }, force = desktop.force })
+    )
+  end
+  if phase == "stock_bp" then
+    local r = request("build", 207, 128)
+    assert(r.error == "conflict" and t.first.valid and not t.first.to_be_deconstructed(), api.table_to_json(r))
+    local m = request("mark", 165, 126)
+    assert(m.started and m.marked == 2 and #storage.companion_blueprints.queue == 0, api.table_to_json(m))
+    local b = request("build", 148, 126)
+    assert(b.started and b.targets == 2 and not pending and b.need["iron-chest"] == 1, api.table_to_json(b))
+    local q = storage.companion_blueprints.queue[1]
+    local other = q.rows[1].item == "iron-chest" and q.rows[2] or q.rows[1]
+    assert(other.ghost.revive())
+    t.first.insert({ name = "iron-plate", count = 8 })
+    Factory.changed(t.first)
+    local e = { tick = _G.game.tick, player_index = 1, position = { x = 152, y = 138 } }
+    M.before_build(e)
+    e.entity = ghost("wooden-chest", 152.5, 138.5)
+    M.player_built(e)
+    M.player_built(e)
+    e.entity = ghost("steel-chest", 153.5, 138.5)
+    M.player_built(e)
+    e.entity.destroy()
+    assert(#storage.companion_blueprints.queue == 2 and storage.companion_blueprints.queue[2].total == 2)
+    c.insert({ name = "wooden-chest", count = 1 })
+    t.project = q
+    t.other = storage.companion_blueprints.queue[2]
+    storage.test_phase = "stock_shared"
+    log("BLUEPRINT_MARK_OK")
+  elseif phase == "stock_shared" then
+    local o = storage.companion_work.order
+    if o then
+      if o.stage == "crafting" then
+        t.crafted = true
+      end
+      assert(not pending and o.stage ~= "waiting", storage.last_report)
+    end
+    if #storage.companion_blueprints.queue > 0 then
+      return
+    end
+    assert(t.crafted and t.first.get_item_count("iron-plate") == 0 and t.project.built == 2)
+    assert(s.find_entity("wooden-chest", { 152.5, 138.5 }) and not s.find_entity("steel-chest", { 153.5, 138.5 }))
+    assert(t.other.built == 1 and t.other.skipped == 1 and c.get_item_count("wooden-chest") == 0)
+    assert(s.count_entities_filtered({ position = { 165, 126 }, radius = 5, type = "entity-ghost" }) == 2)
+    assert(request("help", 165, 126).targets == 2)
+    action(desktop, "stop")
+    assert(#storage.companion_blueprints.queue == 0)
+    assert(request("off").auto == false)
+    M.player_built({ player_index = 1, tick = _G.game.tick, entity = ghost("iron-chest", 155.5, 140.5) })
+    assert(#storage.companion_blueprints.queue == 0)
+    assert(request("on").auto)
+    t.stack.destroy()
+    desktop.cursor_stack = nil
+    log("BLUEPRINT_SHARED_OK")
+    action(desktop, "stop")
+    t.first.insert({ name = "iron-plate", count = 10 })
+    Factory.changed(t.first)
+    t.start = _G.game.tick
+    storage.test_phase = "stock_prep_queue"
+  elseif phase == "stock_prep_queue" and _G.game.tick - t.start > 300 then
+    action(desktop, "send", "Make gears, fetch two batches and collect steel")
+    assert(call("poll").event.question)
+    local list = call("propose_tasks", {
+      orders = {
+        { action = "craft", item = "iron-gear-wheel", count = 5 },
+        { action = "fetch", item = "stone-brick", count = 2 },
+        { action = "fetch", item = "stone-brick", count = 3 },
+        { action = "fetch", item = "steel-plate", count = 1 },
+      },
+    })
+    assert(
+      list.results[1].started and list.results[2].queued == 1 and list.results[4].queued == 3 and not pending,
+      api.table_to_json(list)
+    )
+    assert(call("propose_tasks", { orders = { { action = "stop" } } }).error == "no_request")
+    assert(#Work.snapshot().tasks == 4 and Work.tasks():find("steel%-plate"))
+    call("reply", { message = "Four jobs." })
+    storage.test_phase = "stock_queue"
+  elseif phase == "stock_queue" then
+    local work = storage.companion_work
+    local o = work.order
+    assert(c.crafting_queue_size == 0, "handcraft while idle matching assembler available")
+    if o and o.action == "fetch" and t.producer.is_crafting() then
+      t.parallel = true
+    end
+    if not o or o.item ~= "steel-plate" or o.stage ~= "waiting" or #work.queue > 0 then
+      return
+    end
+    assert(
+      t.parallel and t.producer.get_recipe().name == "iron-gear-wheel" and c.get_item_count("iron-gear-wheel") == 8
+    )
+    assert(c.get_item_count("stone-brick") == 5 and t.second.get_item_count("stone-brick") == 2)
+    log("PARALLEL_QUEUE_OK")
+    action(desktop, "stop")
+    assert(#Work.snapshot().tasks == 0)
+    for x = 240, 1380, 80 do
+      s.request_to_generate_chunks({ x, 128 }, 2)
+    end
+    s.force_generate_chunk_requests()
+    for _, v in pairs(s.find_entities_filtered({ area = { { 260, 120 }, { 1360, 135 } } })) do
+      if v.type ~= "character" then
+        v.destroy()
+      end
+    end
+    local tiles = {}
+    for x = 255, 1360 do
+      for y = 121, 134 do
+        tiles[#tiles + 1] = { name = "grass-1", position = { x, y } }
+      end
+    end
+    s.set_tiles(tiles)
+    t.far = assert(s.create_entity({ name = "iron-chest", force = desktop.force, position = { 1340.5, 128.5 } }))
+    t.far.insert({ name = "steel-plate", count = 2 })
+    Factory.changed(t.far)
+    t.start = _G.game.tick
+    storage.test_phase = "stock_far"
+  elseif phase == "stock_far" and _G.game.tick - t.start > 220 then
+    action(desktop, "send", "fetch steel-plate 2")
+    assert(call("poll").event.question)
+    local r = call("propose", { action = "fetch", item = "steel-plate", count = 2 })
+    assert(r.started and not pending and r.remote["steel-plate"].x == 1340.5, api.table_to_json(r))
+    call("reply", { message = "Long trip." })
+    storage.test_phase = "stock_unbounded"
+  elseif phase == "stock_unbounded" then
+    local task = storage.agents.main.task
+    if task and task.kind == "mate_pickup" then
+      task.deadline = 1 -- even a restored pre-upgrade pickup must not time out
+      if c.position.x > 1300 then
+        t.walked = true
+      end
+    end
+    if storage.companion_work.order then
+      return
+    end
+    assert(
+      t.walked and c.get_item_count("steel-plate") == 2 and t.far.get_item_count("steel-plate") == 0,
+      storage.last_report
+    )
+    log("UNBOUNDED_PICKUP_OK")
+    storage.test_phase = "begin_rail"
+  end
+end

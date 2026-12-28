@@ -240,7 +240,7 @@ local function test_redesign(s, c, phase)
         assert(storage.last_report:find("next section changed", 1, true), storage.last_report)
         assert(t.user_machine.valid and t.user_machine.name == "assembling-machine-1")
         log("REDESIGN_STALE_OK")
-        storage.test_phase = "done"
+        storage.test_phase = "begin_stock"
       end
       return
     end

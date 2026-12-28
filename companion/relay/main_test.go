@@ -127,6 +127,8 @@ func TestMapTimeout(t *testing.T) {
 	normal := 650 * time.Millisecond
 	if firstReplyTimeout([]byte(`{"cmd":"map_search"}`), normal) != 15*time.Second ||
 		firstReplyTimeout([]byte(`{"cmd":"preview_redesign"}`), normal) != 15*time.Second ||
+		firstReplyTimeout([]byte(`{"cmd":"factory_lookup"}`), normal) != 15*time.Second ||
+		firstReplyTimeout([]byte(`{"cmd":"propose_tasks"}`), normal) != 15*time.Second ||
 		firstReplyTimeout([]byte(`{"cmd":"poll"}`), normal) != normal {
 		t.Fatal("expected longer timeout only for broad scans")
 	}

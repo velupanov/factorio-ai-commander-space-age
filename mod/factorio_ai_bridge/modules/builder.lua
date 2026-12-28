@@ -1887,6 +1887,23 @@ function B.submit(args, opts)
   return result, agent_id, agent_tasks
 end
 
+-- Companion jobs only clear the exact obstacles in the player's review.
+-- A newly appearing obstacle must never extend an existing permission.
+function B.clearance_allowed(job, blockers)
+  if not job.teammate then return true end
+  for _, e in ipairs(blockers) do
+    local found = false
+    for _, v in ipairs(job.clearance or {}) do
+      if v.entity == e and e.valid and v.x == e.position.x and v.y == e.position.y then
+        found = true
+        break
+      end
+    end
+    if not found then return false end
+  end
+  return true
+end
+
 local function step_auto(job, budget, agent_units, displaced)
   local surf = game.get_surface(job.surface)
   local force = game.forces[job.force]
@@ -1943,6 +1960,9 @@ local function step_auto(job, budget, agent_units, displaced)
       end
     elseif ent.status == "pending" then
       local st, info, self_block = B.classify(surf, force, ent, job.mode, job.margin, job.remove_ai, agent_units, job.id)
+      if st == "clearable" and not B.clearance_allowed(job, info) then
+        st, info = "conflict", { reason = "unreviewed_obstacle" }
+      end
       if st == "exists" then
         ent.status = "exists"
         if job.meters_reconfigured and ent.meter then queue_meter(job, ent, true) end
@@ -2152,7 +2172,13 @@ function B.character_try(job, i, c, agent_units)
     end
     return "conflict", info
   end
-  if st == "clearable" then return "clear", info end
+  if st == "clearable" then
+    if not B.clearance_allowed(job, info) then
+      B.mark_conflict(job, ent, { reason = "unreviewed_obstacle" })
+      return "conflict"
+    end
+    return "clear", info
+  end
   if st == "self_block" then return "self_block" end
   if st == "player_block" then return "player_block" end
   local item, count = util.item_to_place(ent.name)

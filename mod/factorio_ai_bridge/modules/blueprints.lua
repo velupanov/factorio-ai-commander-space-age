@@ -1,0 +1,486 @@
+-- Native blueprint placement and shared, save-backed ghost projects.
+-- Keep references to actual ghosts. A replacement in the same square is
+-- never an instruction to rebuild, upgrade or edit the replacement.
+local util = require("modules.util")
+local F = require("modules.factory_state")
+local S = require("modules.materials")
+local Scanner = require("modules.scanner")
+local P = {}
+local MAX = 500
+local function state(p)
+  local st = storage.companion_blueprints
+  if st and st.owner == p.index then
+    return st
+  end
+end
+function P.enable(p)
+  if not state(p) then
+    storage.companion_blueprints = { owner = p.index, queue = {}, seen = {}, auto = true }
+  end
+  return state(p)
+end
+function P.stop(p)
+  local st = state(p)
+  if st then
+    st.queue, st.seen, st.stamp = {}, {}, nil
+  end
+end
+local function zones(p)
+  return Scanner.read_map_tags({ surface = p.surface.name }).no_ai
+end
+local function selected(p, slot)
+  local stack
+  if slot then
+    local inv = p.get_main_inventory()
+    if inv and slot >= 1 and slot <= #inv and math.floor(slot) == slot then
+      stack = inv[slot]
+    end
+  else
+    stack = p.cursor_record or p.cursor_stack
+  end
+  for i = 1, 16 do
+    if not stack or not stack.valid then
+      return
+    end
+    if stack.object_name == "LuaRecord" then
+      if stack.type == "blueprint" then
+        return stack
+      end
+      if stack.type ~= "blueprint-book" then
+        return
+      end
+      stack = stack.contents[stack.get_active_index(p)]
+    else
+      if not stack.valid_for_read then
+        return
+      end
+      if stack.is_blueprint then
+        return stack
+      end
+      if not stack.is_blueprint_book then
+        return
+      end
+      local index = stack.active_index
+      stack = index and stack.get_inventory(defines.inventory.item_main)[index]
+    end
+  end
+end
+local function describe(stack)
+  if not stack or not stack.is_blueprint_setup() then
+    return
+  end
+  local total = stack.get_blueprint_entity_count()
+  local need = {}
+  if total <= MAX then
+    for _, e in ipairs(stack.get_blueprint_entities() or {}) do
+      local item, n = util.item_to_place(e.name)
+      if item then
+        need[item] = (need[item] or 0) + n
+      end
+    end
+  end
+  return { total = total, need = need }
+end
+function P.snapshot(p)
+  local st = state(p)
+  local out = { auto = not st or st.auto, queued = st and #st.queue or 0, slots = {} }
+  local project = st and st.queue[1]
+  if project then
+    out.total, out.built, out.skipped = project.total, project.built, project.skipped
+    out.x, out.y = project.center.x, project.center.y
+    out.need = project.bill
+  end
+  -- Send only counts and slot numbers, never blueprint strings, labels or tags.
+  local ok, held = pcall(function()
+    return describe(selected(p))
+  end)
+  if ok then
+    out.cursor = held
+  end
+  local inv = p.get_main_inventory and p.get_main_inventory()
+  if inv then
+    for i = 1, #inv do
+      if #out.slots >= 12 then
+        break
+      end
+      local v = inv[i]
+      if v.valid_for_read and (v.is_blueprint or v.is_blueprint_book) then
+        local good, row = pcall(function()
+          return describe(selected(p, i))
+        end)
+        if good and row then
+          row.slot = i
+          out.slots[#out.slots + 1] = row
+        end
+      end
+    end
+  end
+  return out
+end
+
+local function project(p, center)
+  return {
+    center = center,
+    surface = p.surface.name,
+    force = p.force,
+    rows = {},
+    bill = {},
+    total = 0,
+    built = 0,
+    skipped = 0,
+  }
+end
+local function add(p, st, q, g)
+  if
+    not g.valid
+    or g.type ~= "entity-ghost"
+    or g.surface ~= p.surface
+    or g.force ~= p.force
+    or not g.unit_number
+    or st.seen[g.unit_number]
+  then
+    return
+  end
+  local item, n = util.item_to_place(g.ghost_name)
+  if not item or not S.simple(item) or g.quality.name ~= "normal" or (g.tags and g.tags.fai_job) then
+    q.skipped = q.skipped + 1
+    return
+  end
+  st.seen[g.unit_number] = true
+  q.rows[#q.rows + 1] =
+    { ghost = g, id = g.unit_number, pos = g.position, name = g.ghost_name, item = item, count = n }
+  q.total = q.total + 1
+  q.bill[item] = (q.bill[item] or 0) + n
+end
+-- The player may paste hundreds of ghosts in a single tick. Group by
+-- placement, never sweep up unrelated death ghosts or script-created work.
+function P.before(p, e)
+  local st = state(p)
+  if not st or not st.auto then
+    return
+  end
+  st.stamp = nil
+  if p.is_cursor_blueprint() then
+    st.stamp = { tick = e.tick, center = e.position }
+  end
+end
+function P.placed(p, e)
+  local st = state(p)
+  if not st or not st.auto or e.entity.type ~= "entity-ghost" then
+    return
+  end
+  local stamp = st.stamp
+  if not stamp or stamp.tick ~= e.tick then
+    if not p.is_cursor_blueprint() then
+      return
+    end
+    stamp = { tick = e.tick, center = e.entity.position }
+    st.stamp = stamp
+  end
+  local q = stamp.project
+  if not q or q.total >= MAX then
+    q = project(p, stamp.center)
+    stamp.project = q
+  end
+  local empty = q.total == 0
+  add(p, st, q, e.entity)
+  if empty and q.total > 0 then
+    st.queue[#st.queue + 1] = q
+  end
+end
+
+local function anchor(p, a)
+  if not a.x and not a.y then
+    return p.position
+  end
+  if type(a.x) ~= "number" or type(a.y) ~= "number" then
+    return
+  end
+  local pos = { x = a.x, y = a.y }
+  if util.dist(p.position, pos) <= 512 then
+    return pos
+  end
+end
+-- Exclude occupied sites before invoking the native stamp. Even a normal
+-- paste over compatible machines could otherwise copy settings onto them.
+local function clear(p, pos, rx, ry, protected)
+  local x, y = pos.x, pos.y
+  for i = math.floor((x - rx) / 32), math.floor((x + rx) / 32) do
+    for j = math.floor((y - ry) / 32), math.floor((y + ry) / 32) do
+      if not p.force.is_chunk_charted(p.surface, { i, j }) then
+        return false
+      end
+    end
+  end
+  for _, v in pairs(protected) do
+    local b = v.box
+    if x + rx >= b[1] and x - rx < b[3] and y + ry >= b[2] and y - ry < b[4] then
+      return false
+    end
+  end
+  for _, e in pairs(p.surface.find_entities_filtered({ area = { { x - rx, y - ry }, { x + rx, y + ry } } })) do
+    if
+      e.type ~= "resource"
+      and e.type ~= "character"
+      and e.type ~= "corpse"
+      and e.type ~= "particle"
+      and e.type ~= "smoke"
+    then
+      return false
+    end
+  end
+  return true
+end
+local function place(p, a, pos)
+  local stack = selected(p, a.slot)
+  if not stack or not stack.is_blueprint_setup() then
+    return nil, "blueprint"
+  end
+  local total = stack.get_blueprint_entity_count()
+  if total < 1 or total > MAX or next(stack.get_blueprint_tiles() or {}) then
+    return nil, "blueprint_size"
+  end
+  local rx, ry = 0, 0
+  for _, v in ipairs(stack.get_blueprint_entities()) do
+    local proto = prototypes.entity[v.name]
+    if not proto then
+      return nil, "blueprint_size"
+    end
+    local pad = math.max(proto.tile_width, proto.tile_height) / 2 + 1
+    rx = math.max(rx, math.abs(v.position.x) + pad)
+    ry = math.max(ry, math.abs(v.position.y) + pad)
+  end
+  if rx > 128 or ry > 128 then
+    return nil, "blueprint_size"
+  end
+  local protected = zones(p)
+  for _, delta in
+    ipairs(a.x and { { 0, 0 } } or {
+      { 1, 0 },
+      { 0, 1 },
+      { -1, 0 },
+      { 0, -1 },
+      { 1, 1 },
+      { -1, 1 },
+      { -1, -1 },
+      {
+        1,
+        -1,
+      },
+    })
+  do
+    local at = { x = pos.x + delta[1] * math.ceil(rx + 4), y = pos.y + delta[2] * math.ceil(ry + 4) }
+    if clear(p, at, rx, ry, protected) then
+      local ghosts = stack.build_blueprint({
+        surface = p.surface,
+        force = p.force,
+        position = at,
+        build_mode = defines.build_mode.normal,
+        raise_built = true,
+      })
+      if ghosts and #ghosts > 0 then
+        return ghosts, at
+      end
+    end
+  end
+  return nil, "conflict"
+end
+
+function P.submit(p, a)
+  local st = P.enable(p)
+  if a.op == "on" or a.op == "off" then
+    st.auto, st.stamp = a.op == "on", nil
+    return { started = true, auto = st.auto },
+      st.auto and "I'll help with your next blueprint." or "Automatic help off for future blueprints."
+  end
+  local pos = anchor(p, a)
+  if not pos then
+    return { error = "range" }
+  end
+  local ghosts, at
+  if a.op == "help" then
+    at = pos
+    ghosts = p.surface.find_entities_filtered({
+      position = at,
+      radius = 48,
+      type = "entity-ghost",
+      force = p.force,
+      limit = MAX + 1,
+    })
+    if #ghosts > MAX then
+      return { error = "blueprint_size" }
+    end
+  elseif a.op == "mark" or a.op == "build" then
+    ghosts, at = place(p, a, pos)
+    if not ghosts then
+      return { error = at }
+    end
+    if a.op == "mark" then
+      return { started = true, marked = #ghosts, x = at.x, y = at.y },
+        ("Placed %d ghosts at (%g, %g)."):format(#ghosts, at.x, at.y)
+    end
+  else
+    return { error = "blueprint" }
+  end
+  local q = project(p, at)
+  for _, g in pairs(ghosts) do
+    add(p, st, q, g)
+  end
+  if q.total == 0 then
+    return { error = "no_ghosts", marked = a.op == "build" and #ghosts or nil }
+  end
+  st.queue[#st.queue + 1] = q
+  return { started = true, queued = #st.queue, targets = q.total, need = q.bill, x = at.x, y = at.y },
+    ("Shared blueprint at (%g, %g). %d placements. Parts: %s."):format(at.x, at.y, q.total, S.list(q.bill))
+end
+function P.next_order(p)
+  local st = state(p)
+  local q
+  for _, v in ipairs(st and st.queue or {}) do
+    if not v.started and v.surface == p.surface.name and v.force == p.force then
+      q = v
+      break
+    end
+  end
+  if not q then
+    return
+  end
+  return {
+    action = "blueprint",
+    surface = q.surface,
+    center = q.center,
+    radius = 48,
+    project = q,
+    need = {},
+    supply_trip = true,
+    handcraft = storage.config.auto_craft ~= false,
+    source = storage.config.auto_supply ~= false and "factory" or nil,
+  }
+end
+local function done(st, q, row, built)
+  st.seen[row.id] = nil
+  row.finished = true
+  q.bill[row.item] = q.bill[row.item] - row.count
+  if q.bill[row.item] == 0 then
+    q.bill[row.item] = nil
+  end
+  if built then
+    q.built = q.built + 1
+  else
+    q.skipped = q.skipped + 1
+  end
+end
+local function valid(p, row)
+  local g = row.ghost
+  return g.valid
+    and g.surface == p.surface
+    and g.force == p.force
+    and g.unit_number == row.id
+    and g.ghost_name == row.name
+    and g.quality.name == "normal"
+    and g.position.x == row.pos.x
+    and g.position.y == row.pos.y
+end
+
+-- Pick one available batch at a time. A missing assembler must not keep
+-- the engineer from laying the belts another player is waiting for.
+function P.choose(p, c, o)
+  local st, q = state(p), o.project
+  local protected, ready, types = zones(p), {}, {}
+  for _, row in ipairs(q.rows) do
+    if not row.finished then
+      if not valid(p, row) then
+        local e = p.surface.find_entity(row.name, row.pos)
+        done(st, q, row, e and e.force == p.force)
+      elseif F.protected(row.ghost, protected) then
+        done(st, q, row, false)
+      elseif (row.retry or 0) <= game.tick and row.ghost.is_registered_for_construction() then
+        local t = types[row.item]
+        if not t then
+          t = { count = 0, distance = math.huge }
+          types[row.item] = t
+          ready[#ready + 1] = t
+        end
+        t.count = t.count + row.count
+        local d = util.dist(c.position, row.pos)
+        if d < t.distance then
+          t.row, t.distance = row, d
+        end
+      end
+    end
+  end
+  if not next(q.bill) then
+    for i, v in ipairs(st.queue) do
+      if v == q then
+        table.remove(st.queue, i)
+        break
+      end
+    end
+    return nil,
+      ("Shared blueprint complete. %d built together, %d skipped or cancelled."):format(q.built, q.skipped)
+  end
+  table.sort(ready, function(a, b)
+    if a.distance == b.distance then
+      return a.row.id < b.row.id
+    end
+    return a.distance < b.distance
+  end)
+  local first, chosen
+  for _, v in ipairs(ready) do
+    local row = v.row
+    o.center = row.pos
+    o.need = { [row.item] = math.min(v.count, 12 * row.count) }
+    local plan = S.plan(p, c, o)
+    if next(plan.missing) and v.count > row.count then
+      o.need[row.item] = row.count
+      plan = S.plan(p, c, o)
+    end
+    if not next(plan.missing) or plan.searching then
+      chosen = row
+      break
+    end
+    first = first or row
+  end
+  o.target = chosen or first
+  if o.target then
+    if not chosen then
+      o.center, o.need = first.pos, { [first.item] = first.count }
+    end
+    return true
+  end
+  o.stage, o.retry = "assisting", game.tick + 120
+  return false
+end
+
+function P.build(p, c, o)
+  local row = o.target
+  if not valid(p, row) or F.protected(row.ghost, zones(p)) or not row.ghost.is_registered_for_construction() then
+    return "skip"
+  end
+  if util.dist(c.position, row.pos) > 4 then
+    return "walk"
+  end
+  local inv = c.get_main_inventory()
+  local spec = { name = row.item, quality = "normal", count = row.count }
+  if S.amount(inv, row.item) < row.count then
+    return "skip"
+  end
+  if inv.remove(spec) ~= row.count then
+    error("Blueprint inventory changed")
+  end
+  local ok, items, entity = pcall(function()
+    return row.ghost.revive({ raise_revive = true, overflow = inv })
+  end)
+  if not ok or not items then
+    assert(inv.insert(spec) == row.count)
+    row.retry = game.tick + 600
+    return "blocked"
+  end
+  -- Native revive retains recipes, directions, circuit settings and item requests.
+  if entity and entity.valid then
+    F.changed(entity)
+  end
+  done(state(p), o.project, row, true)
+  return "built"
+end
+return P

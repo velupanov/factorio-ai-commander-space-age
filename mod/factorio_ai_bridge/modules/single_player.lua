@@ -4,12 +4,14 @@ local UI = require("modules.companion_ui")
 local Dialog = require("modules.dialog")
 local World = require("modules.world_map")
 local Materials = require("modules.materials")
+local Factory = require("modules.factory_state")
 local Work = require("modules.teammate")
+local Blueprints = require("modules.blueprints")
 local M = {}
 local port, session, owner, pending, last, queue, next_audit
 local handlers, listening, read_aloud, speech, last_poll, thinking
 local CHUNK = 48000
-local question, incoming, suggestion, compared
+local question, incoming, suggestion, compared, submitted
 local propose
 local function active()
   return owner and not game.is_multiplayer() and game.get_player(owner)
@@ -64,6 +66,9 @@ local function refresh(p)
       status = status .. "   /   Message queued"
     end
   end
+  if linked and Factory.scanning(p) then
+    status = status .. "   /   Checking factory stock"
+  end
   UI.refresh(p, {
     work = work,
     linked = linked,
@@ -84,6 +89,8 @@ local function reset(index)
   listening, read_aloud, speech, last_poll, thinking = nil, false, nil, nil, nil
 end
 local function link(p)
+  Blueprints.enable(p)
+  Factory.tick(p)
   reset(p.index)
   Dialog.cursor(p)
   UI.open(p)
@@ -98,7 +105,7 @@ local function approve(p)
   end
   pending = nil
   Preview.clear()
-  local ok, text = pcall(Work.begin, handlers, p, o)
+  local ok, text = pcall(Work.begin, handlers, p, o, true)
   if not ok then
     log("[Engineer] " .. tostring(text))
   end
@@ -135,7 +142,7 @@ local function action(p, id, text)
     pending, suggestion = nil, nil
     Preview.clear()
     queue = {}
-    thinking = nil
+    thinking, question, submitted = nil, nil, nil
     say(p, Work.stop(p))
   elseif id == "give" then
     say(p, Work.give(p))
@@ -144,6 +151,7 @@ local function action(p, id, text)
   elseif id == "cancel" then
     pending, suggestion = nil, nil
     Preview.clear()
+    submitted = true
     say(p, "Proposal cancelled.")
   elseif id == "read" then
     read_aloud = not read_aloud
@@ -175,9 +183,9 @@ local function action(p, id, text)
         elseif draft.site and not draft.site.valid then
           say(p, "That machine no longer exists. Please request a new plan.")
         else
-          -- A dry run is advice only. Refresh it for review, never start it here.
+          -- Recheck the exact site. A change to existing equipment still needs review.
           local ok, r = pcall(propose, handlers, p, draft.args, draft.site)
-          if not ok or not r.approval then
+          if not ok or not (r.approval or r.started or r.queued) then
             say(p, "I couldn't refresh that plan. Please recheck the site.")
           end
         end
@@ -185,6 +193,10 @@ local function action(p, id, text)
       end
     end
     local name, n = cmd:match("^give ([%w%-_]+) (%d+)$")
+    if cmd == "tasks" or cmd == "задачи" or cmd == "очередь" then
+      UI.say(p, Work.tasks())
+      return true
+    end
     if cmd == "clear" then
       return action(p, "clear")
     end
@@ -204,8 +216,8 @@ local function action(p, id, text)
     elseif owner ~= p.index then
       UI.say(p, "Press Link or type /fai-link first.")
       return false
-    elseif #queue >= 8 then
-      UI.say(p, "Eight messages are waiting. Try again shortly.")
+    elseif #queue >= 64 then
+      UI.say(p, "64 messages are waiting. Try again shortly.")
       return false
     else
       UI.say(p, text, "You")
@@ -231,9 +243,22 @@ function M.chat(e)
   end
 end
 
+function M.before_build(e)
+  if not game.is_multiplayer() then
+    Blueprints.before(game.get_player(e.player_index), e)
+  end
+end
+function M.player_built(e)
+  if not game.is_multiplayer() and e.entity and e.entity.valid and e.entity.type == "entity-ghost" then
+    Blueprints.placed(game.get_player(e.player_index), e)
+  end
+end
 function M.tick()
   if game.is_multiplayer() then
     return
+  end
+  for _, player in pairs(game.connected_players or {}) do
+    Factory.tick(player)
   end
   if not pending and storage.companion_preview then
     Preview.clear()
@@ -312,10 +337,16 @@ local function snapshot(player)
     long_chat = true,
     unlocked = unlocked,
     teammate = Work.snapshot(),
+    blueprints = Blueprints.snapshot(player),
+    catalog = Factory.summary(player),
   }
 end
 
 local errors = {
+  corpse = "No eligible character corpse with items on this surface.",
+  blueprint = "Hold a configured blueprint, select a book page or specify its backpack slot.",
+  blueprint_size = "Choose a blueprint with 1 to 500 buildings and no tiles, up to 256 tiles wide or high.",
+  no_ghosts = "No new supported ghosts here. Check the existing projects and normal quality.",
   redesign = "No safe redesign found. Select a connected normal-quality assembler or stone furnace without modules, wires or a locked recipe. Check research and room for expansion.",
   healthy = "No safe repair found. Specify an existing problem machine or a production line to expand.",
   site_changed = "That location needs an owned, stalled assembler, furnace or dry boiler with a supported repair.",
@@ -339,12 +370,26 @@ local errors = {
   item = "Use a regular item and a whole count within bounds.",
 }
 propose = function(h, p, a, expected)
-  if pending and pending.expires > game.tick then
-    return { error = "pending" }
+  if pending and pending.expires <= game.tick then
+    pending = nil
+    Preview.clear()
   end
-  pending = nil
-  Preview.clear()
   suggestion = nil
+  if a.action == "blueprint" then
+    if not question or not thinking or submitted then
+      return { error = "no_request" }
+    end
+    local result, text = Blueprints.submit(p, a)
+    if result.started or result.marked then
+      submitted = true
+    end
+    if text then
+      say(p, text)
+    elseif errors[result.error] then
+      UI.say(p, errors[result.error])
+    end
+    return result
+  end
   local o, res = Work.prepare(h, p, a)
   if expected and (not o or o.site ~= expected) then
     return { error = "site_changed" }
@@ -362,8 +407,35 @@ propose = function(h, p, a, expected)
     end
     return res
   end
-  o.expires = game.tick + 7200
   o.previous = storage.companion_work and storage.companion_work.order
+  if not o.review then
+    -- No work from passive polls, unsolicited RPCs or a second call on the same turn.
+    -- The only other entry point is the player's local follow-up to a specific preview.
+    if not expected and (not question or not thinking or submitted) then
+      return { error = "no_request" }
+    end
+    if not expected then
+      submitted = true
+    end
+    local text, started, queued = Work.begin(h, p, o)
+    if not started then
+      say(p, text)
+      return { error = "busy" }
+    end
+    res.started, res.queued = not queued, queued
+    if pending and o.action == "stop" then
+      pending = nil
+      Preview.clear()
+    end
+    Dialog.record(p, queued and "Order queued" or "Order started", o.description)
+    UI.say(p, o.description .. " " .. text, "Engineer")
+    refresh(p)
+    return res
+  end
+  if pending then
+    return { error = "pending" }
+  end
+  o.expires = game.tick + 7200
   pending = o
   local ok, err = pcall(Preview.show, p, o)
   if not ok then
@@ -400,7 +472,7 @@ local function dispatch(h, p, r, id, source)
     end
     local event = table.remove(queue, 1)
     if event and event.question then
-      question, thinking = event.question, game.tick
+      question, thinking, submitted = event.question, game.tick, false
       suggestion, compared = nil, false
       event.dialog = Dialog.cursor(p)
     end
@@ -451,6 +523,9 @@ local function dispatch(h, p, r, id, source)
     thinking, question, incoming = nil, nil, nil
     return { sent = true }
   end
+  if cmd == "factory_lookup" then
+    return Factory.lookup(p, a)
+  end
   if World.tools[cmd] then
     return World.tools[cmd](p, a)
   end
@@ -498,6 +573,24 @@ local function dispatch(h, p, r, id, source)
       end
     end
     return result
+  end
+  if cmd == "propose_tasks" then
+    if not question or not thinking or submitted then
+      return { error = "no_request" }
+    end
+    assert(type(a.orders) == "table" and #a.orders >= 1 and #a.orders <= 32)
+    local results = {}
+    for i, order in ipairs(a.orders) do
+      if type(order) ~= "table" or order.action == "stop" then
+        results[i] = { error = "item" }
+      else
+        local ok, result = pcall(propose, h, p, order)
+        results[i] = ok and result or { error = "item" }
+      end
+      submitted = false
+    end
+    submitted = true
+    return { results = results }
   end
   if cmd == "propose" then
     return propose(h, p, a)
@@ -604,7 +697,7 @@ function M.register(h)
   add("cancel", "Discard the pending proposal.", function(p)
     action(p, "cancel")
   end)
-  add("stop", "Stop the current job.", function(p)
+  add("stop", "Stop active work and clear the queue.", function(p)
     action(p, "stop")
   end)
   local function gui(e)

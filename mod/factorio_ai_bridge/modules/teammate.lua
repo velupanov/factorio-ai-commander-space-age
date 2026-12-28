@@ -1,10 +1,13 @@
--- One locally approved job at a time. Only approved orders live in the save.
+-- The game decides whether a job changes an existing building or requires removal.
 local A = require("modules.agent_controller")
 local B = require("modules.builder")
 local S = require("modules.materials")
 local Lines = require("modules.production_line")
 local Redesign = require("modules.redesign_plan")
 local Change = require("modules.redesign_work")
+local Blueprints = require("modules.blueprints")
+local Recovery = require("modules.recovery")
+local Queue = require("modules.work_queue")
 local Progress = require("modules.work_progress")
 local Opportunities = require("modules.opportunities")
 local util = require("modules.util")
@@ -106,6 +109,40 @@ local function inspect(h, p, o, entities)
   then
     return { error = "conflict", preflight = res.preflight }
   end
+  if res.preflight.clearable > 0 then
+    local found = {}
+    for i, raw in ipairs(entities) do
+      local st, info = B.classify(
+        p.surface,
+        p.force,
+        B.normalize(raw, i),
+        build.mode,
+        storage.config.human_margin,
+        nil,
+        A.entity_unit_set()
+      )
+      if st == "clearable" then
+        for _, e in ipairs(info) do
+          local duplicate = false
+          for _, slot in ipairs(found) do
+            if slot.entity == e then
+              duplicate = true
+              break
+            end
+          end
+          if not duplicate then
+            found[#found + 1] = { entity = e, x = e.position.x, y = e.position.y, name = e.name }
+          end
+        end
+      end
+    end
+    if #found == 0 then
+      return { error = "conflict" }
+    end
+    o.clearance = found
+  else
+    o.clearance = nil
+  end
   build.mode, build.dry_run = o.bots and "ghost" or "character", nil
   o.build, o.need = build, res.need
   if o.bots then
@@ -200,11 +237,12 @@ local function manufacturing_plan(h, p, c, o, res)
     if inspect(h, p, workshop, { site }).error then
       return
     end
+    o.station_clearance = workshop.clearance
   end
   o.station_site, o.station, o.fabricate = site, station, true
   local trial = S.plan(p, c, o)
   if #trial.crafts == 0 then
-    o.station_site, o.station, o.fabricate = nil, nil, nil
+    o.station_site, o.station, o.fabricate, o.station_clearance = nil, nil, nil, nil
     return
   end
   local products = {}
@@ -234,32 +272,13 @@ local function prepare_here(h, player, a, site, refit)
   if c and (c.surface ~= p.surface or c.force ~= p.force) then
     return error_result("surface")
   end
-  local st = state()
-  if
-    st
-    and st.order
-    and (
-      st.order.stage ~= "waiting"
-      or st.order.parent
-      or not (
-        act == "craft"
-        or act == "fetch"
-        or act == "belt"
-        or act == "collect"
-        or act == "line"
-        or act == "row"
-      )
-    )
-  then
-    return error_result("busy")
-  end
   local o = {
     action = act,
     surface = p.surface.name,
     center = { x = p.position.x, y = p.position.y },
     radius = 48,
     handcraft = storage.config.auto_craft ~= false,
-    source = storage.config.auto_supply ~= false and "fetch" or nil,
+    source = storage.config.auto_supply ~= false and "factory" or nil,
     bots = a.mode == "bots",
     site = site,
   }
@@ -284,6 +303,9 @@ local function prepare_here(h, player, a, site, refit)
     return error_result("item")
   end
   local res = {}
+  if act == "recover" then
+    return Recovery.prepare(p, c, o, a)
+  end
   if act == "spawn" or act == "follow" then
     o.description = c and "Follow you between jobs." or "Join you empty-handed and follow you between jobs."
     return o, res
@@ -394,7 +416,7 @@ local function prepare_here(h, player, a, site, refit)
         .. ". Feed the west chest and connect power."
     else
       if act == "craft" then
-        if not S.recipe(p.force, a.item, "character") then
+        if not S.recipe(p.force, a.item, "character") and not S.configured(p, o, a.item) then
           return error_result("recipe")
         end
         o.handcraft = true
@@ -403,9 +425,9 @@ local function prepare_here(h, player, a, site, refit)
       end
       o.need = { [a.item] = held(c, a.item) + a.count }
       local label = ({
-        craft = "Handcraft at least",
-        fetch = "Fetch from nearby chests:",
-        belt = "Take from nearby belts:",
+        craft = "Make at least",
+        fetch = "Fetch from chests:",
+        belt = "Take from belts:",
         collect = "Take from machine or line outputs:",
       })[act]
       o.description = label .. " " .. a.count .. " " .. a.item .. "."
@@ -460,25 +482,43 @@ local function prepare_here(h, player, a, site, refit)
   if not o.bots then
     local plan = S.plan(p, c, o)
     if o.source == "factory" then
-      o.description = o.description .. " Use nearby chests, machine outputs and belts for parts."
+      o.description = o.description .. " Use chests, machine outputs and belts on this surface for parts."
     end
     if o.line and next(plan.missing) then
       plan = manufacturing_plan(h, p, c, o, res) or plan
     end
-    o.missing = plan.missing
+    o.missing = plan.searching and {} or plan.missing
+    res.searching_stock = plan.searching or false
+    res.remote = plan.remote
+    res.in_production = plan.producing
+    if next(plan.producing) then
+      o.description = o.description
+        .. " Collect fresh output from working machines for "
+        .. msg(plan.producing)
+        .. "."
+    end
+    if plan.searching then
+      o.description = o.description .. " Checking factory stock."
+    end
     res.pickup = plan.pickup
     if next(plan.pack) then
       res.pack = plan.pack
       o.description = o.description .. " Pack at departure: " .. msg(plan.pack) .. "."
     end
     if o.source == "fetch" then
-      o.description = o.description .. " I can use supply chests within 48 tiles."
+      o.description = o.description .. " I can use supply chests across this surface."
     end
     if next(plan.pickup) then
       o.description = o.description .. " Collect " .. msg(plan.pickup) .. "."
     end
     if #plan.crafts > 0 and not o.fabricate then
-      o.description = o.description .. " Handcraft unlocked parts."
+      for _, task in ipairs(plan.crafts) do
+        if task.fixed then
+          res.manufacture = res.manufacture or {}
+          res.manufacture[task.recipe] = (res.manufacture[task.recipe] or 0) + task.count
+        end
+      end
+      o.description = o.description .. " Use matching assemblers first. Handcraft only if necessary."
     end
   end
   if next(o.missing) then
@@ -500,6 +540,30 @@ local function prepare_here(h, player, a, site, refit)
       ) .. o.description
     end
   end
+  -- Approval is derived entirely from the prepared local operations. The
+  -- client cannot select, waive, or add review by supplying a flag.
+  local reasons = {}
+  if refit then
+    reasons[#reasons + 1] = "dismantle"
+  end
+  if o.line and o.line.target then
+    reasons[#reasons + 1] = "modify_line"
+  end
+  if o.station then
+    reasons[#reasons + 1] = "change_recipe"
+  end
+  if o.clearance or o.station_clearance then
+    reasons[#reasons + 1] = "clear"
+    local names = {}
+    for _, list in ipairs({ o.clearance or {}, o.station_clearance or {} }) do
+      for _, v in ipairs(list) do
+        names[#names + 1] = ("%s at (%g, %g)"):format(v.name, v.x, v.y)
+      end
+    end
+    o.description = o.description .. " Remove " .. table.concat(names, ", ") .. "."
+  end
+  o.review = #reasons > 0
+  res.review_reasons = reasons
   res.need = (o.build or refit) and o.need or { [o.item] = o.count }
   res.missing = o.missing
   return o, res
@@ -624,7 +688,7 @@ local function current(p, o)
 end
 
 local function idle(a)
-  return not a.task and #a.tasks == 0
+  return not a.ride and not a.task and #a.tasks == 0
 end
 local function follow(a, s)
   if s.follow and idle(a) then
@@ -669,6 +733,8 @@ function M.stop(p)
     A.clear("main")
     a.mate_error = nil
   end
+  Recovery.pause(p, s and s.order)
+  Blueprints.stop(p)
   storage.companion_work = nil
   return "Stopped. Existing buildings and any ghosts already placed remain."
 end
@@ -692,7 +758,7 @@ function M.give(p, item, n)
     -- Prefer complete parts over their ingredients. Recompute before taking raw items.
     for _, field in ipairs({ "direct", "missing" }) do
       local plan = S.plan(p, c, o)
-      if field == "missing" or o.build then
+      if field == "missing" or o.build or o.project then
         for name, count in pairs(plan[field]) do
           local moved = S.handover(p, c, name, count)
           if moved > 0 then
@@ -712,16 +778,24 @@ function M.give(p, item, n)
   return "Received " .. list .. "."
 end
 
-function M.begin(h, p, o)
+function M.begin(h, p, o, confirmed)
+  if o.review and not confirmed then
+    return "Review this order in the game first."
+  end
   if o.action == "stop" then
-    return M.stop(p)
+    return M.stop(p), true
   end
   local s = state() or { owner = p.index, follow = true }
-  if s.owner ~= p.index or (s.order and s.order.stage ~= "waiting") then
-    return "Busy. Stop the current job first."
+  if s.owner ~= p.index then
+    return "This engineer belongs to another player."
   end
-  if s.order and s.order ~= o.previous then
-    return "The job changed. Please ask again."
+  if (s.order or (storage.agents.main and storage.agents.main.ride)) and o.need then
+    storage.companion_work = s
+    local index = Queue.append(s, o, confirmed)
+    return ("Queued %s (%d waiting)."):format(o.action, index), true, index
+  elseif s.order then
+    s.follow = true
+    return "I'll follow you between jobs.", true
   end
   if o.surface ~= p.surface.name or not current(p, o) then
     return "The selected machine, supplies or connections changed. Please ask for a new plan."
@@ -747,29 +821,40 @@ function M.begin(h, p, o)
     return "Already busy. Stop the current job first."
   end
   a.companion, a.no_starter_kit, a.mate_error = true, true, nil
+  c.destructible = false
   storage.companion_work = s
   s.returning = nil
   if not o.need then
     s.follow = true
     follow(a, s)
-    return "I'll follow you."
+    return "I'll follow you.", true
   end
-  o.parent, o.previous = s.order, nil
+  o.parent, o.previous = nil, nil
+  if o.project then
+    o.project.started = true
+  end
+  if o.action == "fetch" or o.action == "craft" or o.action == "collect" or o.action == "belt" then
+    o.need = { [o.item] = held(c, o.item) + o.count }
+  end
   s.order = o
   o.stage = o.departure and "packing" or "preparing"
   o.started_at = game.tick
   if o.refit then
     Change.begin(o)
   end
-  return "Starting " .. o.action .. "."
+  return "Starting " .. o.action .. ".", true
 end
 
 local function finish(a, s, text, say)
+  Recovery.pause({ index = s.owner }, s.order)
+  if s.order.project then
+    s.order.project.started = nil
+  end
   if s.order.blocked then
     B.cancel(s.order.blocked)
   end
   local parent = s.order.parent
-  if s.order.departure and s.follow and not parent then
+  if (s.order.departure or s.order.supply_trip) and s.follow and not parent then
     s.returning = { started_at = game.tick }
   end
   s.order = parent
@@ -781,8 +866,12 @@ local function finish(a, s, text, say)
   end
   say(text)
 end
-local function pickup(o, item, n, c, packing)
+local function pickup(o, item, n, c, packing, producer)
+  o.batch_until = o.batch_until or {}
   A.enqueue("main", {
+    site = producer,
+    await_batch = producer ~= nil,
+    journey = true,
     kind = "mate_pickup",
     mate = true,
     item = item,
@@ -797,8 +886,18 @@ local function pickup(o, item, n, c, packing)
     skip_site = packing and o.center or nil,
     radius = o.radius,
     skip = {},
-    deadline = game.tick + (o.source == "factory" and 14400 or 3600),
+    batch_until = o.batch_until,
   })
+end
+
+local function searching(o, plan, say)
+  if plan.searching then
+    if o.stage ~= "searching" then
+      say("Checking stock across this surface before asking for parts.")
+    end
+    o.stage, o.retry = "searching", game.tick + 60
+    return true
+  end
 end
 
 local function journey(p, s, a, c, say)
@@ -806,10 +905,6 @@ local function journey(p, s, a, c, say)
   if not o.site.valid then
     A.clear("main")
     return finish(a, s, "The approved machine is gone. I stopped the trip.", say)
-  end
-  if o.stage == "traveling" and game.tick > o.travel_until then
-    A.clear("main")
-    return finish(a, s, "I could not reach the approved site in time. Check the walking route.", say)
   end
   if not idle(a) or c.crafting_queue_size > 0 then
     return
@@ -826,6 +921,9 @@ local function journey(p, s, a, c, say)
       return
     end
     local plan = S.plan(p, c, o)
+    if searching(o, plan, say) then
+      return
+    end
     local item = util.sorted_keys(plan.pack)[1]
     if item then
       if not o.packing then
@@ -847,7 +945,6 @@ local function journey(p, s, a, c, say)
     return finish(a, s, "The selected machine or its connections changed before departure. Please ask again.", say)
   end
   o.stage, o.travel_start = "traveling", math.ceil(util.dist(c.position, o.center))
-  o.travel_until = game.tick + 3600 + o.travel_start * 32
   A.enqueue("main", { kind = "goto", mate = true, journey = true, position = o.center, radius = 6 })
   say(("Walking to (%g, %g). You can stay here."):format(o.center.x, o.center.y))
 end
@@ -887,6 +984,50 @@ local function advance(h, p, s, a, c, say)
       return finish(a, s, done, say)
     end
     return
+  end
+  if o.cook and idle(a) then
+    local task = o.cook
+    local e = task.station
+    if not a.mate_error and task.dispatched and e.valid then
+      if e.is_crafting() and e.get_output_inventory().is_empty() and game.tick - task.production_start < 10800 then
+        o.stage = "batch"
+        return
+      end
+      task.dispatched, task.walking, task.production_start = nil, nil, nil
+      o.stage = "collecting"
+      A.enqueue("main", task)
+      return
+    end
+    o.cook = nil
+  end
+  if o.project then
+    if a.mate_error then
+      if o.target then
+        o.target.retry = game.tick + 600
+      end
+      say("Blueprint path blocked. I'll check other placements.")
+      a.mate_error = nil
+      o.stage = "preparing"
+    end
+    if not idle(a) or c.crafting_queue_size > 0 then
+      return
+    end
+    if o.stage == "assisting" and game.tick < o.retry then
+      return
+    end
+    if o.stage == "waiting" and game.tick < o.retry and o.target and o.target.ghost.valid then
+      return
+    end
+    local ok, result = Blueprints.choose(p, c, o)
+    if result then
+      return finish(a, s, result, say)
+    end
+    if not ok then
+      return
+    end
+    if o.stage == "waiting" then
+      o.retry = 0
+    end
   end
   if o.stage == "testing" then
     local report = Lines.verify(p, o, say)
@@ -962,6 +1103,9 @@ local function advance(h, p, s, a, c, say)
     a.mate_error = nil
     return finish(a, s, "Work stopped. " .. reason .. ".", say)
   end
+  if o.stage == "searching" and game.tick < o.retry then
+    return
+  end
   if o.departure and not o.arrived then
     return journey(p, s, a, c, say)
   end
@@ -971,9 +1115,12 @@ local function advance(h, p, s, a, c, say)
       return
     end
     plan = S.plan(p, c, o)
+    if searching(o, plan, say) then
+      return
+    end
     if not next(plan.pickup) and next(plan.missing) and msg(plan.missing) == o.notice then
       o.retry = game.tick + 300
-      if not o.departure then
+      if not o.departure and not o.project then
         follow(a, s)
       end
       return
@@ -981,6 +1128,17 @@ local function advance(h, p, s, a, c, say)
     interrupt_follow(a)
   end
   if not idle(a) or c.crafting_queue_size > 0 then
+    return
+  end
+  if o.recovery then
+    local before = o.stage
+    local report = Recovery.step(p, c, o)
+    if report then
+      return finish(a, s, report, say)
+    end
+    if o.stage == "handoff" and before ~= o.stage then
+      say("Free some backpack slots so I can return your items.")
+    end
     return
   end
   if o.stage == "delivering" then
@@ -996,14 +1154,38 @@ local function advance(h, p, s, a, c, say)
     end
   else
     plan = plan or S.plan(p, c, o)
+    if searching(o, plan, say) then
+      return
+    end
     local item = util.sorted_keys(plan.pickup)[1]
     if item then
       if o.stage ~= "collecting" then
-        say("Collecting " .. msg(plan.pickup) .. ".")
+        local source = plan.remote[item]
+        local location = source and (" Sources include %s at (%g, %g)."):format(source.name, source.x, source.y)
+          or ""
+        say("Collecting " .. msg(plan.pickup) .. "." .. location)
       end
       o.stage = "collecting"
+      if plan.remote[item] then
+        o.supply_trip = true
+      end
       pickup(o, item, plan.pickup[item], c, false)
       return
+    end
+    local live_item = util.sorted_keys(plan.producing)[1]
+    if live_item then
+      local machine = plan.live[live_item]
+      if o.collecting_batch ~= live_item then
+        say(
+          ("Collecting %s as it comes off the line at (%g, %g)."):format(
+            live_item,
+            machine.position.x,
+            machine.position.y
+          )
+        )
+      end
+      o.collecting_batch, o.stage, o.supply_trip = live_item, "collecting", true
+      return pickup(o, live_item, plan.producing[live_item], c, false, machine)
     end
     if next(plan.missing) then
       local need = msg(plan.missing)
@@ -1015,12 +1197,37 @@ local function advance(h, p, s, a, c, say)
         )
       end
       o.stage, o.retry, o.notice, o.missing = "waiting", game.tick + 300, need, plan.missing
-      if not o.departure then
+      if not o.departure and not o.project then
         follow(a, s)
       end
       return
     end
+    -- Bring the actual backpack back within local planning range after a
+    -- supply run. Never move a build to the last chest the engineer visited.
+    if (o.build or o.refit or o.destination) and util.dist(c.position, o.center) > 48 then
+      if o.stage == "returning_parts" then
+        return finish(a, s, "I could not get back to the worksite with the parts.", say)
+      end
+      o.stage = "returning_parts"
+      A.enqueue("main", { kind = "goto", mate = true, journey = true, position = o.center, radius = 6 })
+      return say(("Bringing the parts back to (%g, %g)."):format(o.center.x, o.center.y))
+    end
     local task = plan.crafts[1]
+    if task and task.fixed then
+      o.cook = task
+      o.stage = "manufacturing"
+      task.kind, task.mate, task.journey = "mate_manufacture", true, true
+      o.supply_trip = true
+      say(
+        ("Making %s at (%g, %g) using the existing recipe."):format(
+          task.recipe,
+          task.station.position.x,
+          task.station.position.y
+        )
+      )
+      A.enqueue("main", task)
+      return
+    end
     if task and o.fabricate then
       if not o.station then
         if not Lines.valid(p, o) then
@@ -1034,7 +1241,8 @@ local function advance(h, p, s, a, c, say)
         if not result.accepted then
           return finish(a, s, "Workshop placement rejected.", say)
         end
-        B.get_job(result.job).teammate = true
+        local work = B.get_job(result.job)
+        work.teammate, work.clearance = true, o.station_clearance
         o.job, o.stage = result.job, "workshop"
         return say("Building the powered parts assembler.")
       end
@@ -1042,7 +1250,7 @@ local function advance(h, p, s, a, c, say)
         o.last_recipe = task.recipe
         say("Manufacturing " .. task.recipe .. " in the parts assembler.")
       end
-      task.kind, task.station, task.mate, task.deadline = "mate_manufacture", o.station, true, game.tick + 10800
+      task.kind, task.station, task.mate, task.journey = "mate_manufacture", o.station, true, true
       o.stage = "manufacturing"
       A.enqueue("main", task)
       return
@@ -1063,6 +1271,19 @@ local function advance(h, p, s, a, c, say)
     end
     return
   end
+  if o.project then
+    local result = Blueprints.build(p, c, o)
+    if result == "walk" then
+      o.stage = "positioning"
+      A.enqueue("main", { kind = "goto", mate = true, journey = true, position = o.target.pos, radius = 3 })
+    else
+      if result == "blocked" then
+        say("The ghost is obstructed. I'll retry after the site clears.")
+      end
+      o.stage = "assembling"
+    end
+    return
+  end
   if o.site and not current(p, o) then
     return finish(a, s, "The repair is no longer needed or the site changed. No new work started.", say)
   end
@@ -1075,7 +1296,7 @@ local function advance(h, p, s, a, c, say)
       action = o.action == "optimize" and "refuel" or o.action,
       item = o.item,
       count = o.count,
-      deadline = game.tick + 3600,
+      journey = true,
     })
     return
   end
@@ -1101,28 +1322,73 @@ local function advance(h, p, s, a, c, say)
     o.stage, o.job, o.blocked = "building", o.blocked, nil
     return say("Resuming construction.")
   end
+  local reviewed = o.clearance
   local res = inspect(h, p, o, o.build.entities)
   if res.error then
     return finish(a, s, "The site or research changed. Please choose another placement.", say)
+  end
+  if o.clearance then
+    for _, row in ipairs(o.clearance) do
+      if not B.clearance_allowed({ teammate = true, clearance = reviewed }, { row.entity }) then
+        return finish(a, s, "An obstacle appeared. Request a new plan before clearing it.", say)
+      end
+    end
   end
   local result = h.build(o.build)
   if not result.accepted then
     return finish(a, s, "Placement rejected. Check the site.", say)
   end
   o.stage, o.job = "building", result.job
-  B.get_job(o.job).teammate = true
+  local build_job = B.get_job(o.job)
+  build_job.teammate, build_job.clearance = true, reviewed
   if o.line then
     Lines.start_job(o, B.get_job(o.job))
   end
   say(o.bots and "Sending the blueprint to construction robots." or "Walking to the site and building by hand.")
 end
 
-function M.tick(h, p, say)
+local function run(h, p, say)
   local s, c = state(), live()
+  if s and (s.owner ~= p.index or not c or c.surface ~= p.surface or c.force ~= p.force) then
+    return
+  end
+  if storage.agents.main and storage.agents.main.ride and (not s or not s.order) then
+    return
+  end
+  local project = Blueprints.next_order(p)
+  local entry
+  if s then
+    local a = storage.agents.main
+    if s.order and s.order.stage == "waiting" and (project or (s.queue and #s.queue > 0)) then
+      interrupt_follow(a)
+    end
+    entry = Queue.schedule(p, s, idle(a) and not a.mate_error and c.crafting_queue_size == 0, project, say)
+  elseif project then
+    entry = { order = project }
+  end
+  if entry then
+    local o = entry.order
+    if entry.resume then
+      interrupt_follow(storage.agents.main)
+      s.returning = nil
+      s.order = o
+    else
+      local text, started = M.begin(h, p, o, entry.confirmed)
+      if started and o.project then
+        say(("Helping with %d blueprint placements at (%g, %g)."):format(o.project.total, o.center.x, o.center.y))
+      elseif not o.project or not started then
+        say(text)
+      end
+      s, c = state(), live()
+    end
+  end
   if not s or p.index ~= s.owner or not c or c.surface ~= p.surface or c.force ~= p.force then
     return
   end
-  local ok, err = pcall(advance, h, p, s, storage.agents.main, c, say)
+  advance(h, p, s, storage.agents.main, c, say)
+end
+function M.tick(h, p, say)
+  local ok, err = pcall(run, h, p, say)
   if not ok then
     log("[Engineer] " .. tostring(err))
     M.stop(p)
@@ -1143,7 +1409,12 @@ function M.progress(p, proposal)
         blocked = true,
       }
     end
-    return Progress.describe(s.order, c, storage.agents.main, false)
+    local result = Progress.describe(s.order, c, storage.agents.main, false)
+    local n, running = Queue.count(s)
+    if n + running > 0 then
+      result.path = ("%d queued, %d verifying   /   "):format(n, running) .. result.path
+    end
+    return result
   end
   if proposal then
     return Progress.describe(proposal, nil, nil, true)
@@ -1162,15 +1433,35 @@ function M.progress(p, proposal)
     end
   end
 end
+function M.tasks()
+  local lines = {}
+  for i, t in ipairs(Queue.list(state())) do
+    lines[#lines + 1] = ("%d. %s %s%s / %s"):format(
+      i,
+      t.action,
+      t.item or "",
+      t.count and " x" .. t.count or "",
+      t.stage
+    )
+  end
+  return #lines > 0 and table.concat(lines, "\n") or "No tasks."
+end
 function M.status()
   local s, c = state(), live()
   if not c then
     return "Off duty"
   end
+  if storage.agents.main.ride then
+    return "Riding the train"
+  end
   if not s then
     return "Idle"
   end
   if not s.order then
+    local n, running = Queue.count(s)
+    if n + running > 0 then
+      return ("%d queued, %d verifying"):format(n, running)
+    end
     return s.returning and "Returning" or s.follow and "Following" or "Idle"
   end
   return s.order.action .. " / " .. s.order.stage
@@ -1223,6 +1514,13 @@ function M.snapshot()
     autonomous = true,
     field_repairs = true,
     redesign = true,
+    selective_approval = true,
+    tasks = Queue.list(st),
+    multitask = true,
+    train_travel = true,
+    riding = storage.agents.main and storage.agents.main.ride ~= nil or false,
+    immortal = true,
+    recovery = true,
     site_x = o and o.site and o.center.x,
     site_y = o and o.site and o.center.y,
     action = o and o.action,

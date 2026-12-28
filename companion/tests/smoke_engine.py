@@ -29,12 +29,29 @@ with tempfile.TemporaryDirectory(dir=root / "dist") as temp:
                 }
             )
         )
+    # Headless benchmark mode does not update player charts. Only the generated
+    # fixture chunks below are visible for this native blueprint test.
+    bp = mod / "modules/blueprints.lua"
+    bp.write_text(
+        bp.read_text().replace(
+            "p.force.is_chunk_charted(p.surface, { i, j })", "(i >= 3 and i <= 7 and j >= 3 and j <= 4)"
+        )
+    )
     sp = mod / "modules/single_player.lua"
     field_only = "--field-only" in sys.argv
+    rail_only = "--rail-only" in sys.argv
+    stock_only = "--stock-only" in sys.argv
     redesign_only = "--redesign-only" in sys.argv
     first = 'if phase=="craft" then stage_redesign(s,c,"expand") return end' if redesign_only else ""
     if field_only:
         first = 'if phase=="craft" then field_start(s,c) return end'
+    if stock_only:
+        first = 'if phase=="craft" then stage_stock(s,c) return end'
+    if rail_only:
+        first = 'if phase=="craft" then rail_start(s,c) return end'
+    redesign = (here / "redesign.lua").read_text()
+    if redesign_only:
+        redesign = redesign.replace('"begin_stock"', '"done"')
     field = (here / "field.lua").read_text()
     if field_only:
         field = field.replace('"begin_redesign"', '"done"')
@@ -42,9 +59,13 @@ with tempfile.TemporaryDirectory(dir=root / "dist") as temp:
     harness = (
         (here / "engine.lua")
         .read_text()
+        .replace("-- INSERT_RAIL", (here / "rail.lua").read_text())
         .replace("-- INSERT_LINES", (here / "lines.lua").read_text())
         .replace("-- INSERT_FIELD", field)
-        .replace("-- INSERT_REDESIGN", (here / "redesign.lua").read_text())
+        .replace("-- INSERT_REDESIGN", redesign)
+        .replace(
+            "-- INSERT_STOCK", (here / "blueprints.lua").read_text() + "\n" + (here / "stock.lua").read_text()
+        )
         .replace("-- FIELD_ONLY", first)
         .replace("-- INSERT_MODULE", sp.read_text().rstrip().removesuffix("return M"))
     )
@@ -104,18 +125,28 @@ with tempfile.TemporaryDirectory(dir=root / "dist") as temp:
         timeout=270,
         check=False,
     )
-    if run.returncode or "COMMANDER_SMOKE_OK" not in run.stdout:
+    if run.returncode or not all(
+        mark in run.stdout for mark in ("COMMANDER_SMOKE_OK", "ROUTINE_START_OK", "CLEARANCE_REVIEW_OK")
+    ):
         raise SystemExit((run.stdout + run.stderr)[-1800:])
     if "--base-only" in sys.argv:
         assert "Loading mod space-age" not in run.stdout
-    print("COMMANDER_SMOKE_OK LONG_CHAT_OK MAP_SEARCH_OK")
+    print("COMMANDER_SMOKE_OK LONG_CHAT_OK MAP_SEARCH_OK ROUTINE_START_OK CLEARANCE_REVIEW_OK")
     run = subprocess.run(
         [
             *run.args[:-4],
             "--benchmark",
             "/fixture/test.zip",
             "--benchmark-ticks",
-            "38000" if redesign_only else "16500" if field_only else "71000",
+            "6700"
+            if rail_only
+            else "29500"
+            if stock_only
+            else "38000"
+            if redesign_only
+            else "16500"
+            if field_only
+            else "99000",
             "--benchmark-runs",
             "1",
         ],
@@ -141,6 +172,25 @@ with tempfile.TemporaryDirectory(dir=root / "dist") as temp:
             "REDESIGN_STOP_OK",
             "REDESIGN_STALE_OK",
         ]
+    if stock_only:
+        checks = []
+    if stock_only or not (field_only or redesign_only):
+        checks += [
+            "FACTORY_INDEX_OK",
+            "REMOTE_STOCK_BUILD_OK",
+            "REMOTE_OUTPUT_OK",
+            "BATCH_PICKUP_OK",
+            "BLUEPRINT_MARK_OK",
+            "BLUEPRINT_SHARED_OK",
+            "PARALLEL_QUEUE_OK",
+            "UNBOUNDED_PICKUP_OK",
+            "TRAIN_TRIP_OK",
+            "RECOVERY_OK",
+            "IMMORTAL_OK",
+        ]
+    if rail_only:
+        checks = ["TRAIN_TRIP_OK", "RECOVERY_OK", "IMMORTAL_OK"]
+    checks.append("SAVED_QUEUE_OK")
     if run.returncode or not all(check in run.stdout for check in checks):
         raise SystemExit(
             "\n".join(
@@ -150,7 +200,7 @@ with tempfile.TemporaryDirectory(dir=root / "dist") as temp:
             )[-2500:]
         )
     print(" ".join(checks))
-    if field_only or redesign_only:
+    if rail_only or field_only or redesign_only or stock_only:
         sys.exit(0)
     print(
         "DIALOG_RELOAD_OK MAP_STATS_OK TEAMMATE_LINE_OK CONNECTED_LINE_OK AUTONOMOUS_WORK_OK ROBOT_PRODUCTION_OK LIVE_PROGRESS_OK FURNACE_REPAIR_OK"
