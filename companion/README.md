@@ -64,12 +64,16 @@ python3.13 -m venv dist/venv
 dist/venv/bin/python -m pip install -r companion/mac/requirements.txt
 (cd rust && cargo build --locked --bin fai-mcp --bin fai)
 (cd companion/relay && GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o ../../dist/FactoryBridge.exe .)
-dist/venv/bin/python companion/mac/commander.py pair --bind "$(tailscale ip -4)"
+dist/venv/bin/python companion/mac/commander.py pair --bind "$(ipconfig getifaddr en0)"
 dist/venv/bin/python companion/mac/commander.py login
 dist/venv/bin/python companion/mac/commander.py serve
 ```
 
-Use the Mac's private LAN IPv4 address in place of the Tailscale command if both computers are on one trusted LAN. The default pairing address is loopback for local tests. The default listener port is TCP 28443. Do not expose it on a public interface. Allow the paired PC to reach it through the private network. The Mac never accepts inbound UDP.
+For a home network, the example uses the Mac's Wi-Fi address on en0. If your active adapter differs, substitute its private IPv4 address. A router DHCP reservation keeps the destination stable. For a Tailscale pairing, use `$(tailscale ip -4)` instead.
+
+To switch networks without replacing certificates, stop Commander, set the Mac's `dist/private/pair/mac.txt` to the new private IPv4 address and TCP port in `IP:port` format, run `dist/venv/bin/python companion/mac/commander.py package`, and restart Commander. On Windows, replace just `pair\mac.txt` with the updated file, restart the relay and type `/fai-link`.
+
+The default pairing address is loopback for local tests. The default listener port is TCP 28443. Do not expose it on a public interface. Allow the paired PC to reach it through the private network. The Mac never accepts inbound UDP.
 
 The private package is `dist/private/Commander-Windows-PRIVATE.zip`. Only the Windows key, its certificate and the pairing CA certificate travel with the relay. The Mac server key stays on the Mac. The signing key is discarded. Pairing certificates expire after a year. To update the mod or relay, rebuild and run `commander.py package` using the same interpreter. To rotate or revoke the pairing, stop the service, move the entire private directory to secure storage, and run `pair` again. The old archive cannot connect to the new pairing.
 

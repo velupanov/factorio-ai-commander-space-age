@@ -5,8 +5,9 @@ Keep this archive and the pair folder private. They contain the certificate and
 key for your connection to the Mac. They do not contain a model API key.
 
 1. Extract the entire outer archive into a private folder on your PC.
-2. Connect to the same private Tailscale network as your Mac. The Mac must be
-   awake with Commander running. Allow outgoing TCP 28443 to the Mac if needed.
+2. Connect both computers to the same home network by Wi-Fi or Ethernet.
+   Keep the Mac awake with Commander running. The destination is in pair\mac.txt
+   (TCP 28443 by default). Tailscale is optional for a separate VPN pairing.
 3. Press Win+R, enter %APPDATA%\Factorio\mods and copy just the inner
    factorio_ai_bridge_0.2.10.zip there. Leave that zip compressed. For portable
    Factorio use its own mods folder. Disable other copies of AI Bridge.
