@@ -1,10 +1,10 @@
 {
   "name": "factorio_ai_bridge",
-  "version": "0.2.9",
+  "version": "0.2.10",
   "title": "Factorio AI Bridge",
   "author": "saudademjj",
   "homepage": "https://github.com/saudademjj/factorio-ai-commander-space-age",
   "factorio_version": "2.1",
   "dependencies": ["base >= 2.0.0", "? space-age"],
-  "description": "AI engineer teammate bridge for Factorio 2.1 (Vanilla + Space Age): RCON RPC, non-destructive construction queue (ghost, zero-cheat character, or sandbox), multi-planet and space platform sensing, defense, and terrain automation."
+  "description": "AI engineer teammate bridge for Factorio 2.1 (Vanilla + Space Age): opt-in single-player UDP, RCON RPC, non-destructive construction queue (ghost, zero-cheat character, or sandbox), multi-planet and space platform sensing, defense, and terrain automation."
 }

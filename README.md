@@ -1,3 +1,6 @@
+> **Windows single-player fork**
+> Use the [companion setup guide](companion/README.md) for a normal Windows save, local UDP and a paired Mac with ChatGPT. The original multiplayer setup follows below.
+
 <div align="center">
 
 <img src="docs/assets/banner.svg" alt="Factorio AI Commander" width="100%" />

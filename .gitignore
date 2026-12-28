@@ -16,3 +16,12 @@
 .vscode/
 *.swp
 *.tmp
+
+# Private companion runtime and credentials
+.env
+.env.*
+*.key
+*.pem
+__pycache__/
+.mypy_cache/
+.ruff_cache/

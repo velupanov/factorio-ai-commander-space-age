@@ -2958,6 +2958,128 @@
     "title": "chat_playerOutput",
     "type": "object"
    }
+  },
+  {
+   "name": "compare_production",
+   "description": "Re-solve a vanilla Nauvis production chain at each assembler tier up to max_tier. Rate in items/s. Minimize power or machines, belt 15/30/45, zero budget_kw means unlimited. Returns no best tier if none fit.",
+   "inputSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+     "product",
+     "rate"
+    ],
+    "properties": {
+     "product": {
+      "type": "string",
+      "minLength": 1
+     },
+     "rate": {
+      "type": "number",
+      "exclusiveMinimum": 0,
+      "maximum": 100000
+     },
+     "max_tier": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 3,
+      "default": 3
+     },
+     "budget_kw": {
+      "type": "number",
+      "minimum": 0,
+      "default": 0
+     },
+     "belt": {
+      "type": "number",
+      "exclusiveMinimum": 0,
+      "default": 15
+     },
+     "minimize": {
+      "type": "string",
+      "default": "power"
+     }
+    }
+   }
+  },
+  {
+   "name": "size_power",
+   "description": "Compare additional steam and day/night solar capacity on vanilla Nauvis, in kW. Reserve is a percentage. Optional relative solar layout for placement validation (max 500 entities).",
+   "inputSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+     "kw"
+    ],
+    "properties": {
+     "kw": {
+      "type": "number",
+      "exclusiveMinimum": 0,
+      "maximum": 80000
+     },
+     "reserve_pct": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 100,
+      "default": 15
+     },
+     "layout": {
+      "type": "boolean",
+      "default": false
+     }
+    }
+   }
+  },
+  {
+   "name": "assess_grid",
+   "description": "Derate a power_budget result using boiler limits, storage, sunlight and available generation. Estimates aggregate capacity and full-load reserve, not actual network connectivity.",
+   "inputSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+     "budget"
+    ],
+    "properties": {
+     "budget": {
+      "type": "object"
+     },
+     "surface": {
+      "type": "string",
+      "default": "nauvis"
+     }
+    }
+   }
+  },
+  {
+   "name": "plan_block",
+   "description": "Generate a vanilla steam or smelting block with a bill of materials, relative ports, rates and footprint. Count is boilers or stone furnaces. Optional layout returns relative entities.",
+   "inputSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+     "kind",
+     "count"
+    ],
+    "properties": {
+     "kind": {
+      "type": "string",
+      "enum": [
+       "steam",
+       "iron-plate",
+       "copper-plate"
+      ]
+     },
+     "count": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 20
+     },
+     "layout": {
+      "type": "boolean",
+      "default": false
+     }
+    }
+   }
   }
  ]
 }

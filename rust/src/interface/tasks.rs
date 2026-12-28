@@ -99,7 +99,7 @@ impl Tasks {
             }
         }
         let inline = match name {
-            "world_observe" | "world_events" | "calc_ratio" | "chat_player" => true,
+            "world_observe" | "world_events" | "calc_ratio" | "compare_production" | "size_power" | "assess_grid" | "plan_block" | "chat_player" => true,
             "plan_factory" => parsed.p("tier") != "bus_seed" && parsed.p("build") != true
                 && !matches!(parsed.get("goal_type").as_str(),Some("power"|"smelting"|"module")),
             "plan_defense" => parsed.get("action") == "status",

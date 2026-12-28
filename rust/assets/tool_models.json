@@ -59,6 +59,22 @@
   {
    "name": "chat_player",
    "model": "ChatPlayerArgs"
+  },
+  {
+   "name": "compare_production",
+   "model": "CompareProductionArgs"
+  },
+  {
+   "name": "size_power",
+   "model": "SizePowerArgs"
+  },
+  {
+   "name": "assess_grid",
+   "model": "AssessGridArgs"
+  },
+  {
+   "name": "plan_block",
+   "model": "PlanBlockArgs"
   }
  ],
  "models": {
@@ -10378,6 +10394,297 @@
      "alias": null,
      "numeric": false,
      "allows_bool": false,
+     "list_numeric_only": false,
+     "dict_numeric_only": false
+    }
+   ],
+   "extra": "forbid",
+   "strip": true,
+   "allow_inf_nan": false,
+   "strict_base": true,
+   "required_hints": []
+  },
+  "CompareProductionArgs": {
+   "fields": [
+    {
+     "name": "product",
+     "required": true,
+     "default": null,
+     "has_factory": false,
+     "factory": null,
+     "type": {
+      "kind": "str"
+     },
+     "constraints": {
+      "min_length": 1
+     },
+     "alias": null,
+     "numeric": false,
+     "allows_bool": false,
+     "list_numeric_only": false,
+     "dict_numeric_only": false
+    },
+    {
+     "name": "rate",
+     "required": true,
+     "default": null,
+     "has_factory": false,
+     "factory": null,
+     "type": {
+      "kind": "float"
+     },
+     "constraints": {
+      "gt": 0,
+      "le": 100000
+     },
+     "alias": null,
+     "numeric": true,
+     "allows_bool": false,
+     "list_numeric_only": false,
+     "dict_numeric_only": false
+    },
+    {
+     "name": "max_tier",
+     "required": false,
+     "default": 3,
+     "has_factory": false,
+     "factory": null,
+     "type": {
+      "kind": "int"
+     },
+     "constraints": {
+      "ge": 1,
+      "le": 3
+     },
+     "alias": null,
+     "numeric": true,
+     "allows_bool": false,
+     "list_numeric_only": false,
+     "dict_numeric_only": false
+    },
+    {
+     "name": "budget_kw",
+     "required": false,
+     "default": 0,
+     "has_factory": false,
+     "factory": null,
+     "type": {
+      "kind": "float"
+     },
+     "constraints": {
+      "ge": 0
+     },
+     "alias": null,
+     "numeric": true,
+     "allows_bool": false,
+     "list_numeric_only": false,
+     "dict_numeric_only": false
+    },
+    {
+     "name": "belt",
+     "required": false,
+     "default": 15,
+     "has_factory": false,
+     "factory": null,
+     "type": {
+      "kind": "float"
+     },
+     "constraints": {
+      "gt": 0
+     },
+     "alias": null,
+     "numeric": true,
+     "allows_bool": false,
+     "list_numeric_only": false,
+     "dict_numeric_only": false
+    },
+    {
+     "name": "minimize",
+     "required": false,
+     "default": "power",
+     "has_factory": false,
+     "factory": null,
+     "type": {
+      "kind": "str"
+     },
+     "constraints": {},
+     "alias": null,
+     "numeric": false,
+     "allows_bool": false,
+     "list_numeric_only": false,
+     "dict_numeric_only": false
+    }
+   ],
+   "extra": "forbid",
+   "strip": true,
+   "allow_inf_nan": false,
+   "strict_base": true,
+   "required_hints": []
+  },
+  "SizePowerArgs": {
+   "fields": [
+    {
+     "name": "kw",
+     "required": true,
+     "default": null,
+     "has_factory": false,
+     "factory": null,
+     "type": {
+      "kind": "float"
+     },
+     "constraints": {
+      "gt": 0,
+      "le": 80000
+     },
+     "alias": null,
+     "numeric": true,
+     "allows_bool": false,
+     "list_numeric_only": false,
+     "dict_numeric_only": false
+    },
+    {
+     "name": "reserve_pct",
+     "required": false,
+     "default": 15,
+     "has_factory": false,
+     "factory": null,
+     "type": {
+      "kind": "float"
+     },
+     "constraints": {
+      "ge": 0,
+      "le": 100
+     },
+     "alias": null,
+     "numeric": true,
+     "allows_bool": false,
+     "list_numeric_only": false,
+     "dict_numeric_only": false
+    },
+    {
+     "name": "layout",
+     "required": false,
+     "default": false,
+     "has_factory": false,
+     "factory": null,
+     "type": {
+      "kind": "bool"
+     },
+     "constraints": {},
+     "alias": null,
+     "numeric": false,
+     "allows_bool": true,
+     "list_numeric_only": false,
+     "dict_numeric_only": false
+    }
+   ],
+   "extra": "forbid",
+   "strip": true,
+   "allow_inf_nan": false,
+   "strict_base": true,
+   "required_hints": []
+  },
+  "AssessGridArgs": {
+   "fields": [
+    {
+     "name": "budget",
+     "required": true,
+     "default": null,
+     "has_factory": false,
+     "factory": null,
+     "type": {
+      "kind": "dict",
+      "key": {
+       "kind": "str"
+      },
+      "value": {
+       "kind": "any"
+      }
+     },
+     "constraints": {},
+     "alias": null,
+     "numeric": false,
+     "allows_bool": false,
+     "list_numeric_only": false,
+     "dict_numeric_only": false
+    },
+    {
+     "name": "surface",
+     "required": false,
+     "default": "nauvis",
+     "has_factory": false,
+     "factory": null,
+     "type": {
+      "kind": "str"
+     },
+     "constraints": {
+      "min_length": 1
+     },
+     "alias": null,
+     "numeric": false,
+     "allows_bool": false,
+     "list_numeric_only": false,
+     "dict_numeric_only": false
+    }
+   ],
+   "extra": "forbid",
+   "strip": true,
+   "allow_inf_nan": false,
+   "strict_base": true,
+   "required_hints": []
+  },
+  "PlanBlockArgs": {
+   "fields": [
+    {
+     "name": "kind",
+     "required": true,
+     "default": null,
+     "has_factory": false,
+     "factory": null,
+     "type": {
+      "kind": "str"
+     },
+     "constraints": {
+      "min_length": 1
+     },
+     "alias": null,
+     "numeric": false,
+     "allows_bool": false,
+     "list_numeric_only": false,
+     "dict_numeric_only": false
+    },
+    {
+     "name": "count",
+     "required": true,
+     "default": null,
+     "has_factory": false,
+     "factory": null,
+     "type": {
+      "kind": "int"
+     },
+     "constraints": {
+      "ge": 1,
+      "le": 20
+     },
+     "alias": null,
+     "numeric": true,
+     "allows_bool": false,
+     "list_numeric_only": false,
+     "dict_numeric_only": false
+    },
+    {
+     "name": "layout",
+     "required": false,
+     "default": false,
+     "has_factory": false,
+     "factory": null,
+     "type": {
+      "kind": "bool"
+     },
+     "constraints": {},
+     "alias": null,
+     "numeric": false,
+     "allows_bool": true,
      "list_numeric_only": false,
      "dict_numeric_only": false
     }

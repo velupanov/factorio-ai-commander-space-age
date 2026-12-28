@@ -10,6 +10,7 @@
 
 local util = require("modules.util")
 local Q = require("modules.event_queue")
+local companion = require("modules.single_player")
 local S = require("modules.scanner")
 local B = require("modules.builder")
 local A = require("modules.agent_controller")
@@ -515,6 +516,8 @@ local handlers = {
   rail_network_summary = TN.rail_network_summary,
 }
 
+companion.register(handlers)
+
 ---------------------------------------------------------------------------
 -- 分发：JSON 进，JSON 出；rid 幂等缓存；大请求分片上传、大响应分片下载
 ---------------------------------------------------------------------------
@@ -747,6 +750,10 @@ commands.add_command("fai-mode", "查看或切换 AI 建造模式：/fai-mode [g
 end)
 
 commands.add_command("fai-help", "查看 Factorio AI Bridge 快速上手指引与地图标记用法", function(cmd)
+  if not game.is_multiplayer() then
+    print_to_caller(cmd, "Start with --enable-lua-udp 27200 and run FactoryBridge. Use /fai-link, /fai-ask help, /fai-approve CODE or /fai-cancel, and /fai-unlink.")
+    return
+  end
   print_to_caller(cmd, "快速上手：Windows 双击 fai-launcher.exe，或在终端运行 `fai setup` / `fai doctor`。")
   print_to_caller(cmd, "常用命令：/fai-status 查看状态；/fai-mode [ghost|character|character_free|instant] 实时切换建造模式；也可在 设置 → Mod 设置 → 地图 调整。")
   print_to_caller(cmd, "地图标记：[AI_ZONE] 指定 AI 建厂区 | [NO_AI] 划出禁建区 | [TAP:iron-plate] 分享玩家产线给 AI 复用。")
@@ -768,6 +775,10 @@ script.on_event(defines.events.on_player_joined_game, function(e)
     local cfg = util.cfg()
     local prefix = (cfg and cfg.chat_prefix) or "[AI 工程师]"
     local color = (cfg and cfg.chat_color) or { r = 0.35, g = 0.85, b = 1, a = 1 }
+    if not game.is_multiplayer() then
+      pl.print("AI Bridge " .. mod_v .. " ready. Use /fai-link for the local companion or /fai-help for setup.", { color = color })
+      return
+    end
     pl.print(prefix .. " Mod " .. mod_v .. " 已就绪 — 输入 /fai-help 查看上手指引，/fai-status 查看状态（地图标记支持 [AI_ZONE] / [NO_AI] / [TAP:物品]）", { color = color })
   end
 end)
@@ -777,6 +788,7 @@ end)
 ---------------------------------------------------------------------------
 
 script.on_event(defines.events.on_tick, function()
+  companion.tick()
   local rpc = storage.rpc
   if rpc then
     local ha = rpc.has_agents
@@ -849,7 +861,7 @@ script.on_nth_tick(60, function(e)
   local interval = tonumber(cfg and cfg.power_check_interval) or 0
   if interval > 0 and e.tick % interval == 0 then
     local ok, power = pcall(S.power, { skip_boilers = true })
-    if ok then Q.check_power(power) end
+    if ok then Q.check_power(power); companion.alert(power) end
     pcall(Q.check_research_idle)
   end
   -- 孤儿施工任务看门狗（每 10 秒）：任务还是 running，但没有任何工程师的队列挂着它（被 control_agent clear 清掉、
@@ -921,7 +933,9 @@ script.on_event(defines.events.on_entity_died, function(e)
   B.forget(ent)
 end)
 script.on_event(defines.events.on_post_entity_died, B.tag_death_ghost)
-script.on_event(defines.events.on_console_chat, Q.on_console_chat)
+script.on_event(defines.events.on_console_chat, function(e)
+  if not companion.chat(e) then Q.on_console_chat(e) end
+end)
 script.on_event(defines.events.on_script_path_request_finished, A.on_path_finished)
 script.on_event(defines.events.on_robot_built_entity, function(e)
   invalidate_power_entity(e.entity, true)

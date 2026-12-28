@@ -13,6 +13,10 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
     Some(match name {
         "world_observe" => super::observe::run,
         "calc_ratio" => calc_ratio,
+        "compare_production" => super::optimize::compare,
+        "size_power" => super::optimize::power,
+        "assess_grid" => super::optimize::grid,
+        "plan_block" => super::optimize::block,
         "plan_logistics" => super::logistics::run,
         "plan_factory" => super::plans::factory,
         "bootstrap_starter" => super::plans::bootstrap,
