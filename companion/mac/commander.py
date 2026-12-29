@@ -13,6 +13,7 @@ import sys
 import threading
 import time
 
+import field_tools
 from agent import ROOT, Agent
 from conversation import TooLong
 from pairing import PRIVATE, check_address, generate, package, tls_context
@@ -308,7 +309,16 @@ class TurnProgress:
             stage = "order"
         elif name in ("blueprint_preview", "circuit_preview", "robot_preview") or name.startswith("preview_"):
             stage = "design"
-        elif name in ("world", "map_chunks", "map_search", "map_area", "map_pin", "map_pins"):
+        elif name in (
+            "route_status",
+            "route_via",
+            "world",
+            "map_chunks",
+            "map_search",
+            "map_area",
+            "map_pin",
+            "map_pins",
+        ):
             stage = "map"
         elif name in ("factory_lookup", "factory_floor"):
             stage = "supplies"
@@ -320,7 +330,59 @@ class TurnProgress:
         return self.tunnel.call(name, args)
 
 
+def choose_detour(tunnel, model, event):
+    """One bounded choice among open paths. No chat, work orders or map labels."""
+    data = field_tools.route(event["route"])
+    options = data.get("options", [])
+    if not data["walking"] or not options:
+        return
+    default = options[0]["choice"]
+    selected = default
+    if model is not None and len(options) > 1:
+        control = InferenceControl()
+        result: queue.Queue = queue.Queue(maxsize=1)
+
+        def choose():
+            try:
+                reply = model(
+                    "Choose a short walk around an obstruction toward goal_x,goal_y. "
+                    "Options are reachable exits with length in half-tile steps. "
+                    'Return only {"choice": <integer from options>}.',
+                    {k: v for k, v in data.items() if k != "id"},
+                    control=control,
+                )
+                result.put(reply.get("choice"))
+            except (
+                ProviderError,
+                ContextExceeded,
+                http.client.HTTPException,
+                OSError,
+                subprocess.SubprocessError,
+                ValueError,
+                TypeError,
+                KeyError,
+                AttributeError,
+                IndexError,
+            ):
+                # Model availability must never interrupt an existing walk.
+                result.put(default)
+
+        threading.Thread(target=choose, daemon=True, name="Commander detour").start()
+        try:
+            choice = result.get(timeout=6)
+            if type(choice) is int and any(choice == row["choice"] for row in options):
+                selected = choice
+        except queue.Empty:
+            pass
+        finally:
+            control.cancel()
+    tunnel.call("route_choice", {"id": data["id"], "choice": selected})
+
+
 def handle_turn(tunnel, agent, event, context):
+    if event.get("alert") == "detour" and isinstance(event.get("route"), dict):
+        choose_detour(tunnel, agent.model, event)
+        return
     turn = event.get("turn_id")
     model = agent.model
     progress = (

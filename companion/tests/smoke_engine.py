@@ -32,6 +32,7 @@ with tempfile.TemporaryDirectory(dir=root / "dist") as temp:
         )
     # Headless benchmark mode does not update player charts. Only the generated
     # fixture chunks below are visible for this native blueprint test.
+    routes_only = "--routes-only" in sys.argv
     turret_only = "--turrets-only" in sys.argv
     circuit_only = "--circuits-only" in sys.argv
     bp = mod / "modules/blueprints.lua"
@@ -68,6 +69,10 @@ with tempfile.TemporaryDirectory(dir=root / "dist") as temp:
                 source_text = source_text.replace(
                     f"p.force.{test}({surface},", "p.surface.is_chunk_generated("
                 )
+        if module == "map_pins":
+            source_text = source_text.replace(
+                "c.force.is_chunk_charted(c.surface,", "c.surface.is_chunk_generated("
+            )
         target.write_text(source_text)
     sp = mod / "modules/single_player.lua"
     field_only = "--field-only" in sys.argv
@@ -89,6 +94,8 @@ with tempfile.TemporaryDirectory(dir=root / "dist") as temp:
         first = 'if phase=="craft" then robot_start(s,c) return end'
     if circuit_only:
         first = 'if phase=="craft" then freight_start(s,c) storage.test_phase="signals_start" return end'
+    if routes_only:
+        first = 'if phase=="craft" then routes_start(s,c) return end'
     if turret_only:
         first = 'if phase=="craft" then freight_start(s,c) desktop.force.chart_all(s) storage.test_phase="gun_start" return end'
     redesign = (here / "redesign.lua").read_text()
@@ -101,6 +108,7 @@ with tempfile.TemporaryDirectory(dir=root / "dist") as temp:
     harness = (
         (here / "engine.lua")
         .read_text()
+        .replace("-- INSERT_ROUTES", (here / "routes.lua").read_text() if routes_only else "")
         .replace("-- INSERT_TURRETS", (here / "turrets.lua").read_text() if turret_only else "")
         .replace("-- INSERT_CIRCUITS", (here / "circuits.lua").read_text() if circuit_only else "")
         .replace("-- INSERT_ROBOTS", (here / "robots.lua").read_text() if robot_only else "")
@@ -223,7 +231,9 @@ with tempfile.TemporaryDirectory(dir=root / "dist") as temp:
             "--benchmark",
             "/fixture/test.zip",
             "--benchmark-ticks",
-            "30000"
+            "8800"
+            if routes_only
+            else "30000"
             if turret_only
             else "12000"
             if circuit_only
@@ -353,6 +363,19 @@ with tempfile.TemporaryDirectory(dir=root / "dist") as temp:
             "TRIM_CRAFT_OK",
             "DISTANT_BUILD_OK",
         ]
+    if routes_only:
+        checks = [
+            "ROCK_WALK_OK",
+            "ROCK_RING_OK",
+            "FOLLOW_ESCAPE_OK",
+            "LOCAL_DETOUR_OK",
+            "ROCK_CLUSTER_OK",
+            "TREE_WALK_OK",
+            "LOCATOR_OK",
+            "SAFE_WALK_OK",
+            "CLEAN_DETOUR_OK",
+            "ROUTE_AGENT_OK",
+        ]
     checks.extend(("GOAL_RELOAD_OK", "SAVED_QUEUE_OK", "GHOST_RELOAD_OK", "PIN_RELOAD_OK"))
     if run.returncode or not all(check in run.stdout for check in checks):
         raise SystemExit(
@@ -364,7 +387,8 @@ with tempfile.TemporaryDirectory(dir=root / "dist") as temp:
         )
     print(" ".join(checks))
     if (
-        turret_only
+        routes_only
+        or turret_only
         or circuit_only
         or robot_only
         or workshop_only

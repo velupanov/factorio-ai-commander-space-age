@@ -10,7 +10,7 @@ local function state(p)
   end
   return st
 end
-local function owned(v)
+local function owned(v, item)
   local tag = v.tag
   if
     not tag
@@ -24,12 +24,51 @@ local function owned(v)
   end
   local icon = tag.icon
   return icon
-    and icon.type == "virtual"
-    and icon.name == "signal-info"
+    and (icon.type or "item") == (item and "item" or "virtual")
+    and icon.name == (item or "signal-info")
     and tag.position.x == v.x
     and tag.position.y == v.y
     and tag.tag_number == v.number
 end
+-- One live locator for the companion, independent of temporary and user pins.
+-- Never chart unexplored chunks. Editing a locator hands the old tag to the player.
+function M.track(a)
+  local v = storage.companion_locator
+  local c = a and a.companion and a.entity
+  local icon = "repair-pack"
+  if v and not owned(v, icon) then
+    v, storage.companion_locator = nil, nil
+  end
+  local p = c and c.valid and c.position
+  if p and not c.force.is_chunk_charted(c.surface, { math.floor(p.x / 32), math.floor(p.y / 32) }) then
+    p = nil
+  end
+  if v and (not p or v.surface ~= c.surface or v.force ~= c.force) then
+    v.tag.destroy()
+    v, storage.companion_locator = nil, nil
+  end
+  if not p then
+    return
+  end
+  if not v then
+    local tag = c.force.add_chart_tag(c.surface, {
+      position = p,
+      text = "Engineer",
+      icon = { type = "item", name = icon },
+    })
+    if not tag then
+      return
+    end
+    v = { tag = tag, number = tag.tag_number, text = tag.text, surface = c.surface, force = c.force }
+    storage.companion_locator = v
+  elseif p.x == v.x and p.y == v.y then
+    return
+  else
+    v.tag.position = p
+  end
+  v.x, v.y = v.tag.position.x, v.tag.position.y
+end
+
 function M.tick()
   for _, st in pairs(storage.companion_pins or {}) do
     for id, v in pairs(st.rows) do

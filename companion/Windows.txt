@@ -10,7 +10,7 @@ key for your connection to the Mac. They do not contain a model API key.
    Keep the Mac awake with Commander running. The destination is in pair\mac.txt
    (TCP 28443 by default). Tailscale is optional for a separate VPN pairing.
 3. Press Win+R, enter %APPDATA%\Factorio\mods and copy just the inner
-   factorio_ai_bridge_0.13.0.zip there. Leave that zip compressed. For portable
+   factorio_ai_bridge_0.13.1.zip there. Leave that zip compressed. For portable
    Factorio use its own mods folder. Disable other copies of AI Bridge.
 4. In Steam, open Factorio > Properties > General > Launch Options. Add
    --enable-lua-udp 27200
@@ -31,7 +31,7 @@ Close hides the window while the engineer keeps working.
 
 Type a message and use Enter or Send. Use + for a multiline draft and click
 Send when ready. Older and Newer page through chat and long answers.
-Routine work starts directly. Approve is for removals, obstacle clearing and
+Routine work starts directly. Approve is for removals, site clearing and
 changes to existing equipment, including a new feed to an existing machine
 or a recipe change. Stocking, refueling and gathering are routine. One review
 can wait for two game minutes. Cancel discards it. Stop clears active and
@@ -83,6 +83,21 @@ Response status and speed
    Fast requests priority on the same model. It can consume more allowance.
    Fast requested means the result is unconfirmed. Normal fallback means
    normal service was used. This never switches a subscription to API billing.
+
+Finding the engineer and getting unstuck
+   Press M and look for Engineer with the repair pack icon on explored ground.
+   It follows the engineer every 15 game ticks. Editing it keeps the edited
+   pin in place. The engineer gets a fresh locator. Unpin all leaves it alone.
+
+   While walking, the engineer tries a clear path first. If trapped, he can
+   mine a blocking wild tree or rock, keep its drops and resume the same job.
+   This needs no approval. Protected areas, buildings and construction site
+   reviews still apply. Leave backpack space for wood, stone and other drops.
+   If a walk stalls, ask "Try going around on the south side." The agent
+   can select a local detour without replacing the order. The game also
+   asks the Mac to choose among safe exits when stuck, at most once per
+   game minute. This can use the current plan or selected API backend.
+   If no answer comes, the game chooses locally.
 
 Map markers
    Ask "Отметь на карте, где ты нашёл нефть" or "Убери метку у турели".

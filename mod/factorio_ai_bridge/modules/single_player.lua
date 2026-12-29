@@ -3,6 +3,7 @@ local Goals = require("modules.goals")
 local Changes = require("modules.task_changes")
 local Recipes = require("modules.machine_recipes")
 local Pins = require("modules.map_pins")
+local Routes = require("modules.walk_routes")
 local Circuit = require("modules.circuit_work")
 local RobotWork = require("modules.robot_work")
 local Civil = require("modules.civil_works")
@@ -410,6 +411,9 @@ function M.tick()
   if game.is_multiplayer() then
     return
   end
+  if game.tick % 15 == 0 then
+    Pins.track(storage.agents and storage.agents.main)
+  end
   if game.tick % 300 == 0 then
     Pins.tick()
   end
@@ -494,6 +498,7 @@ local function snapshot(player)
     long_chat = true,
     unlocked = unlocked,
     teammate = Work.snapshot(),
+    route = Routes.status(player),
     map_pins = true,
     task_changes = true,
     goals = true,
@@ -735,7 +740,7 @@ local function dispatch(h, p, r, id, source)
     end
     local event = table.remove(queue, 1)
     if not event and not pending and not thinking then
-      event = Goals.event(p)
+      event = Routes.event(p) or Goals.event(p)
     end
     if event and event.question then
       question, thinking, submitted = event.question, game.tick, false
@@ -763,7 +768,7 @@ local function dispatch(h, p, r, id, source)
     return {
       session = session,
       event = event,
-      context = event and snapshot(p) or nil,
+      context = event and event.alert ~= "detour" and snapshot(p) or nil,
       listen = listening and listening.id,
       speak = speak,
     }
@@ -913,6 +918,21 @@ local function dispatch(h, p, r, id, source)
       refresh(p)
     end
     return result
+  end
+  if cmd == "route_status" then
+    return Routes.status(p, true)
+  end
+  if cmd == "route_via" then
+    if not question or not thinking or not answer or r.turn_id ~= answer.id then
+      return { error = "no_request" }
+    end
+    return Routes.choose(p, a, false)
+  end
+  if cmd == "route_choice" then
+    if thinking or pending or #queue > 0 then
+      return { error = "stale_route" }
+    end
+    return Routes.choose(p, a, true)
   end
   if cmd == "map_pins" then
     return Pins.list(p, a)

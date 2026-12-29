@@ -14,6 +14,7 @@ local Robots = require("modules.robot_work")
 local Portable = require("modules.portable")
 local Beacons = require("modules.beacons")
 local Queue = require("modules.work_queue")
+local Routes = require("modules.walk_routes")
 local Progress = require("modules.work_progress")
 local Opportunities = require("modules.opportunities")
 local util = require("modules.util")
@@ -1654,6 +1655,10 @@ local function run(h, p, say)
   Robots.sample(p)
   local s, c = state(), live()
   local a = storage.agents.main
+  if a and a.path_notice and c and c.force == p.force and c.surface == p.surface then
+    say(a.path_notice)
+    a.path_notice = nil
+  end
   if a and a.meet_failed then
     a.meet_failed = nil
     say("I couldn't reach you. Resuming the job.")
@@ -1735,6 +1740,13 @@ end
 
 function M.progress(p, proposal)
   local s = state()
+  local a = storage.agents and storage.agents.main
+  local route = a
+    and a.entity
+    and a.entity.valid
+    and a.entity.force == p.force
+    and a.entity.surface == p.surface
+    and Routes.progress(a)
   if s and s.owner == p.index and s.order then
     local c = live()
     if not c or c.surface ~= p.surface or c.force ~= p.force then
@@ -1747,6 +1759,10 @@ function M.progress(p, proposal)
       }
     end
     local result = Progress.describe(s.order, c, storage.agents.main, false)
+    if route then
+      result.phase, result.detail = route.phase, route.detail
+      result.ratio = route.ratio or result.ratio
+    end
     local n, running = Queue.count(s)
     if n + running > 0 then
       result.path = ("%d queued, %d verifying   /   "):format(n, running) .. result.path
@@ -1755,6 +1771,9 @@ function M.progress(p, proposal)
   end
   if proposal then
     return Progress.describe(proposal, nil, nil, true)
+  end
+  if route then
+    return route
   end
   if s and s.owner == p.index and s.returning then
     local c = live()

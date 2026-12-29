@@ -101,7 +101,7 @@ func firstReplyTimeout(request []byte, normal time.Duration) time.Duration {
 	}
 	if json.Unmarshal(request, &msg) == nil {
 		switch msg.Cmd {
-		case "goal_plan", "task_targets", "revise_task", "recipe_catalog", "turret_scan", "map_pins", "map_pin", "answer_status", "layout_part", "circuit_scan", "circuit_preview", "blueprint_parts", "robot_survey", "robot_preview", "blueprint_inspect", "blueprint_preview", "preview_freight", "rail_overview", "defense_scan", "ghost_search", "factory_lookup", "map_search", "map_chunks", "map_area", "world", "statistics", "power", "repair_sites", "preview_redesign", "preview_optimization", "propose", "propose_tasks":
+		case "route_status", "route_via", "route_choice", "goal_plan", "task_targets", "revise_task", "recipe_catalog", "turret_scan", "map_pins", "map_pin", "answer_status", "layout_part", "circuit_scan", "circuit_preview", "blueprint_parts", "robot_survey", "robot_preview", "blueprint_inspect", "blueprint_preview", "preview_freight", "rail_overview", "defense_scan", "ghost_search", "factory_lookup", "map_search", "map_chunks", "map_area", "world", "statistics", "power", "repair_sites", "preview_redesign", "preview_optimization", "propose", "propose_tasks":
 			return 15 * time.Second
 		}
 	}

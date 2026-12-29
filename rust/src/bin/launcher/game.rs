@@ -168,7 +168,7 @@ impl LocalGame {
             ))
         })?;
 
-        progress("Preparing Factorio data and AI Bridge 0.13.0...");
+        progress("Preparing Factorio data and AI Bridge 0.13.1...");
         let mods = prepare_mods(
             &directory,
             mod_source,

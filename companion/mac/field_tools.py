@@ -54,6 +54,28 @@ def safe_numbers(data, keys):
     return {k: data[k] for k in keys if number(data.get(k))}
 
 
+def route(data):
+    result = safe_numbers(data, ("x", "y", "goal_x", "goal_y", "detours", "id"))
+    result.update(walking=data.get("walking") is True, clearing=data.get("clearing") is True)
+    options = data.get("options")
+    if type(result.get("id")) is int and isinstance(options, list):
+        result["options"] = [
+            safe_numbers(row, ("choice", "x", "y", "steps"))
+            for i, row in enumerate(options[:4], 1)
+            if isinstance(row, dict) and site(row) and type(row.get("choice")) is int and row["choice"] == i
+        ]
+    return result
+
+
+def reroute(args, game, exits):
+    require(set(args) == {"id", "choice"} and all(type(v) is int for v in args.values()))
+    require((args["id"], args["choice"]) in exits)
+    data = game("route_via", args)
+    if data.get("rerouted") is True:
+        return {"rerouted": True, **safe_numbers(data, ("x", "y"))}
+    return {"error": "Route changed. Inspect the active walk again."}
+
+
 def marker(data):
     pin = safe_numbers(data, ("id", "x", "y", "removed"))
     if label(data.get("label")):

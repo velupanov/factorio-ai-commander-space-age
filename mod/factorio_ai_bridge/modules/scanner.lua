@@ -2358,10 +2358,10 @@ local function parse_size(s)
   return nil
 end
 
-function S.read_map_tags(args)
+function S.read_map_tags(args, owner_force)
   args = args or {}
   local surf = util.surface(args.surface)
-  local force = util.force()
+  local force = owner_force or util.force()
   local default = util.cfg().default_zone_size
   local zones, no_zones, taps, pairs_by_name, other = {}, {}, {}, {}, {}
   for _, tag in pairs(force.find_chart_tags(surf)) do

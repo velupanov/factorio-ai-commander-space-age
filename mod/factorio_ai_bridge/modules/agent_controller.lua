@@ -5,6 +5,7 @@ local B = require("modules.builder")
 
 local A = {}
 local Ride = require("modules.train_ride")
+local Routes = require("modules.walk_routes")
 
 local NATURAL_TYPES = { "tree", "plant", "simple-entity" }
 local CONTAINER_TYPES = { "container", "logistic-container", "infinity-container" }
@@ -249,6 +250,7 @@ local function stop_motion(a)
 end
 
 local function clear_walk(a)
+  a.route = nil
   if a.path_req and storage.path_requests then
     storage.path_requests[a.path_req] = nil
   end
@@ -453,6 +455,7 @@ end
 ---------------------------------------------------------------------------
 
 local function request_path(a)
+  if a.companion then return Routes.request(a, false) end
   local c = a.entity
   local proto = c.prototype
   local id = c.surface.request_path {
@@ -492,6 +495,10 @@ function A.on_path_finished(e)
   local a = storage.agents[aid]
   if not a or a.path_req ~= e.id then return end
   a.path_req = nil
+  if a.route then
+    if a.entity and a.entity.valid and a.goal then Routes.finished(a, e) end
+    return
+  end
   if e.path then
     local pts = {}
     for i, wp in ipairs(e.path) do pts[i] = { x = wp.position.x, y = wp.position.y } end
@@ -537,7 +544,14 @@ local function walk_step(a)
   local p = c.position
   local tick = game.tick
 
-  if a.obstacle then
+  if a.companion then
+    -- A save can contain a live pre-upgrade path or a pending direct walk.
+    if util.dist(p, a.goal) > a.goal_r then
+      if not a.route then Routes.request(a, false) end
+      local result = Routes.step(a)
+      if result then return result end
+    end
+  elseif a.obstacle then
     local ob = a.obstacle
     if not (ob.target and ob.target.valid) then
       a.obstacle = nil
@@ -575,6 +589,7 @@ local function walk_step(a)
       if a.task and a.task.journey then a.best_tick = tick end
       wp = a.path[a.path_i]
     end
+    if not wp and a.route and a.route.leg then return Routes.end_leg(a, mining_ticks) end
     target = wp or a.goal
   elseif a.direct then
     target = a.goal
@@ -609,6 +624,10 @@ local function walk_step(a)
         st.count = math.max(st.count, 3)
       end
       st.count = st.count + 1
+      if a.route then
+        Routes.blocked(a)
+        return "walking"
+      end
       local ahead = { x = p.x + (dx ~= 0 and dx / math.abs(dx) or 0), y = p.y + (dy ~= 0 and dy / math.abs(dy) or 0) }
       local blockers = c.surface.find_entities_filtered { position = ahead, radius = 2, type = NATURAL_TYPES, limit = 4 }
       local nb = nil
@@ -679,6 +698,7 @@ local function walk(a, t, pos, radius)
   end
   local r = walk_step(a)
   if r ~= "walking" then t.walking = nil end
+  if r == "failed" and a.route then clear_walk(a) end
   return r
 end
 
@@ -1051,14 +1071,23 @@ function steps.follow(a, t)
   if t.rendezvous then
     local pos = pl.character and pl.character.valid and pl.character.position or pl.position
     if util.dist(c.position, pos) <= d then return "done" end
-    if t.walking and a.goal and util.dist(a.goal, pos) > 2 then t.walking = nil end
+    if t.walking and Routes.redirect(a, pos, 2) then t.walking = nil end
     local result = walk(a, t, pos, d)
     if result == "failed" then a.meet_failed = true; return "done" end
     return result == "arrived" and "done" or "running"
   end
+  if a.companion and t.walking and util.dist(c.position, pl.position) <= d then
+    clear_walk(a)
+    stop_motion(a)
+    t.walking = nil
+  end
   if util.dist(c.position, pl.position) > d + 2 or t.walking then
-    if not t.rail and t.walking and a.goal and util.dist(a.goal, pl.position) > 3 then t.walking = nil end
-    go(a, t, pl.position, d)
+    if t.retry_follow and game.tick < t.retry_follow then return "running" end
+    if not t.rail and t.walking and Routes.redirect(a, pl.position, 3) then t.walking = nil end
+    if go(a, t, pl.position, d) == "failed" and a.companion then
+      stop_motion(a)
+      t.retry_follow = game.tick + 180
+    end
   else
     a.state = "IDLE"
   end

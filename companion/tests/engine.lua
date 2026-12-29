@@ -618,6 +618,7 @@ end
 -- INSERT_WORKSHOP
 -- INSERT_ROBOTS
 -- INSERT_TURRETS
+-- INSERT_ROUTES
 -- INSERT_CIRCUITS
 real_script.on_nth_tick(5, function()
   local s = _G.game.surfaces[1]
@@ -658,6 +659,9 @@ real_script.on_nth_tick(5, function()
     storage.restored = true
   end
   -- FIELD_ONLY
+  if phase:find("^route_") then
+    return test_routes(s, c, phase)
+  end
   if phase == "begin_rail" then
     rail_start(s, c)
     return
