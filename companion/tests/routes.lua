@@ -1,3 +1,34 @@
+local function chart_actions(c)
+  -- A long straight path through a hidden column, without creating any world tags.
+  local goal = { x = 211.5, y = 128.5 }
+  local task = { kind = "mate_pickup", item = "speed-module-2", target = 12, walking = true }
+  local fixture = { companion = true, entity = c, goal = goal, task = task }
+  RouteMap.tick(fixture)
+  local layer = storage.companion_route_map
+  assert(#layer.edges == 0 and layer.marks[1][3].text == "Pick up 12 × speed module 2")
+  fixture.path = { { x = 143, y = 128.5 }, goal }
+  storage.fixture_fog_column = 5
+  RouteMap.tick(fixture)
+  assert(#layer.edges == 2 and #layer.marks == 1)
+  local left, right = layer.edges[1][2], layer.edges[2][2]
+  assert(left.to.position.x == 160 and right.from.position.x == 192)
+  storage.fixture_fog_column = 6
+  RouteMap.tick(fixture)
+  assert(#layer.marks == 0 and not right.valid and left.to.position.x == 192)
+  storage.fixture_fog_column = nil
+  fixture.task = { walking = true, kind = "mate_delivery", item = "coal", count = 10, action = "refuel" }
+  fixture.path = { { x = 173, y = 136.5 }, goal }
+  RouteMap.tick(fixture)
+  assert(layer.marks[1][3].text == "Refuel with 10 × coal")
+  assert(left.valid and left.to.position.y == 136.5)
+  fixture.path_i = 2
+  RouteMap.tick(fixture)
+  assert(#layer.edges == 1 and left.to.position.x == goal.x)
+  RouteMap.tick(nil)
+  assert(not left.valid and not storage.companion_route_map)
+  log("CHART_ACTION_OK")
+end
+
 local function routes_start(s, c)
   Work.stop(desktop)
   stage_factory(s, c)
@@ -64,6 +95,7 @@ local function test_routes(s, c, phase)
     end
     assert(a.companion)
     setup("huge-rock", true)
+    chart_actions(c)
     Pins.track(a)
     t.pin = assert(
       storage.companion_locator,
@@ -72,6 +104,26 @@ local function test_routes(s, c, phase)
     assert(t.pin.text == "Engineer" and t.pin.icon.name == "repair-pack")
     storage.test_phase = "route_free"
     return
+  end
+  RouteMap.tick(a)
+  local layer = storage.companion_route_map
+  if layer and #layer.edges > 0 then
+    local first = layer.edges[1][2]
+    assert(first.valid and first.render_mode == "chart" and first.from.position.x == c.position.x)
+    local mark = layer.marks[#layer.marks]
+    assert(mark and mark[3].render_mode == "chart")
+    if phase == "route_free" then
+      assert(mark[1].target.position.x == t.destination.x and mark[3].text == "Walk here")
+      if #layer.edges > 1 then
+        t.curve = true
+      end
+      if #layer.arrows > 0 then
+        t.arrow = layer.arrows[1][1]
+      end
+      t.line, t.text = first, mark[3]
+    elseif phase == "route_moving" then
+      t.follow_label = mark[3].text:find("Follow you", 1, true)
+    end
   end
   Pins.track(a)
   assert(t.pin.valid and t.pin.tag_number == storage.companion_locator.number)
@@ -82,6 +134,8 @@ local function test_routes(s, c, phase)
   end
   if phase == "route_free" and done() then
     assert(not a.mate_error and c.position.x > 138 and t.ob.valid)
+    assert(t.curve and t.arrow and t.line and t.text)
+    assert(not layer and not t.line.valid and not t.arrow.valid and not t.text.valid)
     log("CLEAN_DETOUR_OK")
     Pins.change(desktop, { op = "clear" })
     assert(t.pin.valid)
@@ -137,7 +191,10 @@ local function test_routes(s, c, phase)
     storage.test_phase = "route_stop"
   elseif phase == "route_stop" and a.obstacle then
     assert(Work.progress(desktop).phase == "Mining")
+    local label = layer.marks[1][3]
+    assert(label.text:find("Mine rock", 1, true))
     Work.stop(desktop)
+    assert(not label.valid and not storage.companion_route_map)
     t.time = tick
     storage.test_phase = "route_cancelled"
   elseif phase == "route_cancelled" and tick - t.time > 210 then
@@ -216,6 +273,8 @@ local function test_routes(s, c, phase)
     storage.test_phase = "route_moving"
   elseif phase == "route_moving" and c.position.x > 143 then
     assert(a.task and a.task.mate_follow and not t.ob.valid)
+    assert(t.follow_label)
+    log("CHART_WALK_OK")
     log("FOLLOW_ESCAPE_OK")
     setup("huge-rock", true)
     storage.test_phase = "route_offline"

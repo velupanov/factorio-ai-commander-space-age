@@ -3,6 +3,7 @@ local Goals = require("modules.goals")
 local Changes = require("modules.task_changes")
 local Recipes = require("modules.machine_recipes")
 local Pins = require("modules.map_pins")
+local RouteMap = require("modules.route_map")
 local Routes = require("modules.walk_routes")
 local Circuit = require("modules.circuit_work")
 local RobotWork = require("modules.robot_work")
@@ -412,7 +413,9 @@ function M.tick()
     return
   end
   if game.tick % 15 == 0 then
-    Pins.track(storage.agents and storage.agents.main)
+    local main = storage.agents and storage.agents.main
+    Pins.track(main)
+    RouteMap.tick(main)
   end
   if game.tick % 300 == 0 then
     Pins.tick()

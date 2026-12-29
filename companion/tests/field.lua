@@ -134,6 +134,8 @@ local function test_field(s, c, phase)
     assert(storage.field_walk and storage.field_packed)
     assert(c.position.x > 680 and storage.home.get_inventory(defines.inventory.chest).is_empty())
     storage.test_phase = "field_return"
+    assert(storage.chart_field)
+    log("CHART_FIELD_OK")
     log("DISTANT_REPAIR_OK")
   elseif phase == "field_return" and (c.position.x - 128) ^ 2 + (c.position.y - 128) ^ 2 < 7 ^ 2 then
     storage.test_phase = "begin_redesign"

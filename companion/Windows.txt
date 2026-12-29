@@ -10,7 +10,7 @@ key for your connection to the Mac. They do not contain a model API key.
    Keep the Mac awake with Commander running. The destination is in pair\mac.txt
    (TCP 28443 by default). Tailscale is optional for a separate VPN pairing.
 3. Press Win+R, enter %APPDATA%\Factorio\mods and copy just the inner
-   factorio_ai_bridge_0.13.1.zip there. Leave that zip compressed. For portable
+   factorio_ai_bridge_0.13.2.zip there. Leave that zip compressed. For portable
    Factorio use its own mods folder. Disable other copies of AI Bridge.
 4. In Steam, open Factorio > Properties > General > Launch Options. Add
    --enable-lua-udp 27200
@@ -88,6 +88,13 @@ Finding the engineer and getting unstuck
    Press M and look for Engineer with the repair pack icon on explored ground.
    It follows the engineer every 15 game ticks. Editing it keeps the edited
    pin in place. The engineer gets a fresh locator. Unpin all leaves it alone.
+
+   Follow the cyan arrows for a walk or the orange arrows for a train ride.
+   A gold dot names the next action, including the item and quantity on
+   supply trips. A detour or station can appear as an intermediate stop.
+   The path shrinks as he moves and disappears on arrival or Stop. While
+   a path is being calculated, only known destinations are shown. Unexplored
+   parts of the route stay hidden. No extra command or model call is needed.
 
    While walking, the engineer tries a clear path first. If trapped, he can
    mine a blocking wild tree or rock, keep its drops and resume the same job.

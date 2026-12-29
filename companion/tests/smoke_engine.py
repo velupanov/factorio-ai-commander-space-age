@@ -61,6 +61,7 @@ with tempfile.TemporaryDirectory(dir=root / "dist") as temp:
         "teammate",
         "turret_routes",
         "map_pins",
+        "route_map",
     ):
         target = mod / f"modules/{module}.lua"
         source_text = target.read_text()
@@ -69,9 +70,15 @@ with tempfile.TemporaryDirectory(dir=root / "dist") as temp:
                 source_text = source_text.replace(
                     f"p.force.{test}({surface},", "p.surface.is_chunk_generated("
                 )
-        if module == "map_pins":
+        if module in ("map_pins", "route_map"):
             source_text = source_text.replace(
                 "c.force.is_chunk_charted(c.surface,", "c.surface.is_chunk_generated("
+            )
+        if module == "route_map":
+            # Simulate one unexplored column between two known parts of a path.
+            source_text = source_text.replace(
+                "chunks[i][j] = c.surface.is_chunk_generated(",
+                "chunks[i][j] = i ~= storage.fixture_fog_column and c.surface.is_chunk_generated(",
             )
         target.write_text(source_text)
     sp = mod / "modules/single_player.lua"
@@ -260,7 +267,7 @@ with tempfile.TemporaryDirectory(dir=root / "dist") as temp:
         timeout=480 if robot_only else 270,
         check=False,
     )
-    checks = ["FIELD_APPROVAL_OK", "DISTANT_REPAIR_OK", "WALKED_HOME_OK"]
+    checks = ["FIELD_APPROVAL_OK", "DISTANT_REPAIR_OK", "WALKED_HOME_OK", "CHART_FIELD_OK"]
     if redesign_only:
         checks = []
     elif not field_only:
@@ -293,11 +300,12 @@ with tempfile.TemporaryDirectory(dir=root / "dist") as temp:
             "PARALLEL_QUEUE_OK",
             "UNBOUNDED_PICKUP_OK",
             "TRAIN_TRIP_OK",
+            "CHART_TRAIN_OK",
             "RECOVERY_OK",
             "IMMORTAL_OK",
         ]
     if rail_only:
-        checks = ["TRAIN_TRIP_OK", "RECOVERY_OK", "IMMORTAL_OK"]
+        checks = ["TRAIN_TRIP_OK", "RECOVERY_OK", "IMMORTAL_OK", "CHART_TRAIN_OK"]
     if freight_only:
         checks = [
             "AUTO_DEPOSIT_OK",
@@ -372,6 +380,8 @@ with tempfile.TemporaryDirectory(dir=root / "dist") as temp:
             "ROCK_CLUSTER_OK",
             "TREE_WALK_OK",
             "LOCATOR_OK",
+            "CHART_WALK_OK",
+            "CHART_ACTION_OK",
             "SAFE_WALK_OK",
             "CLEAN_DETOUR_OK",
             "ROUTE_AGENT_OK",

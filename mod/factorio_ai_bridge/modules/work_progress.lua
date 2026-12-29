@@ -38,6 +38,97 @@ local function title(o)
   end
   return name .. (o.item and "   /   " .. o.item or "")
 end
+-- Name the current trip, which may be a supply run for a different order.
+-- Only show known prototype names and counts. Keep user text out of map labels.
+local function action(verb, item, count)
+  local name = item and item:gsub("-", " ") or ""
+  return verb .. (count and count > 0 and (" " .. count .. " ×") or "") .. (name ~= "" and " " .. name or "")
+end
+
+function P.destination(a, o)
+  local t = a.task
+  if t.kind == "follow" then
+    return t.rendezvous and "Meet you" or "Follow you"
+  elseif t.kind == "mate_pickup" then
+    local left = t.target - S.amount(a.entity.get_main_inventory(), t.item)
+    return action("Pick up", t.item, left)
+  elseif t.kind == "mate_delivery" then
+    return action(t.action == "refuel" and "Refuel with" or "Deliver", t.item, t.count)
+  elseif t.kind == "mate_manufacture" then
+    return action((t.dispatched or o and o.stage == "collecting") and "Collect" or "Make", t.recipe)
+  elseif t.kind == "build" then
+    if t.away then
+      return "Make room to build"
+    end
+    if t.clear and #t.clear > 0 then
+      return "Clear approved site"
+    end
+    local job = B.get_job(t.job)
+    local entity = job and job.entities[t.idx]
+    return action("Build", entity and entity.name)
+  elseif t.kind ~= "goto" then
+    return action(labels[t.kind] or "Work here", type(t.item) == "string" and t.item or nil)
+  end
+  if not o then
+    return "Walk here"
+  end
+  if o.recovery then
+    return o.stage == "carrying" and "Return recovered items" or "Recover items"
+  end
+  if o.gift and o.stage == "carrying" then
+    return action("Give you", o.item, o.count - (o.delivered or 0))
+  end
+  if o.stage == "returning_parts" then
+    return "Bring parts  ·  " .. (labels[o.action] or "Construction site")
+  end
+  if o.project and o.target then
+    return action(
+      o.quality_source and "Pick up" or o.project.direct and "Build" or "Complete ghost",
+      o.target.name
+    )
+  end
+  if o.recipe_change then
+    return action("Set recipe", o.recipe_change.recipe)
+  end
+  if o.circuit then
+    return "Wire circuit"
+  end
+  if o.beacons then
+    local row = o.beacons[o.next_beacon or 1]
+    return action("Install", o.item, row and row.count)
+  end
+  if o.bench then
+    if o.stage == "deploying" then
+      return "Set up workshop"
+    end
+    if o.stage == "packing_kit" then
+      return "Pack workshop"
+    end
+    return action("Make", o.bench.recipe)
+  end
+  local w = o.works or o.robot
+  if w then
+    local row = w.rows and w.rows[w.index]
+    if row and o.stage == "constructing" then
+      return action("Build", row.name)
+    end
+    if w.load then
+      return "Load robots"
+    end
+    if w.edit then
+      return action("Set request for", w.edit.item, w.edit.count)
+    end
+    if w.tune then
+      return "Adjust robot limits"
+    end
+    if o.robot then
+      return "Check robot network"
+    end
+  end
+  local job = labels[o.action] or "Visit worksite"
+  return o.item and action(job .. "  · ", o.item) or job
+end
+
 local function steps(o)
   if o.works then
     return { "Gather", "Build", "Check service" }

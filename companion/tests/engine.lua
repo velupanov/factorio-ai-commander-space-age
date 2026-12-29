@@ -629,6 +629,9 @@ real_script.on_nth_tick(5, function()
   end
   local c = A.entity_of("main")
   local phase = storage.test_phase
+  if _G.game.tick % 15 == 0 then
+    RouteMap.tick(storage.agents.main)
+  end
   if phase == "restore_work" and not storage.restored then
     assert(not pending and not session and #Work.snapshot().tasks == 3)
     assert(storage.companion_blueprints.queue[1].rows[1].ghost.valid)
@@ -788,6 +791,21 @@ real_script.on_nth_tick(5, function()
         assert(progress.phase:find("Travel") and progress.detail:find("tiles away"))
         if c.position.x > 300 and c.position.x < 600 then
           storage.field_walk = true
+          local layer = storage.companion_route_map
+          if layer and c.position.x < 400 and #layer.edges > 1 and #layer.arrows > 1 then
+            local mark = layer.marks[1]
+            assert(mark[1].target.position.x == storage.field_target.position.x)
+            assert(mark[3].text:find("Optimize production", 1, true))
+            -- The line must go around the real wall at x=450.5.
+            for _, edge in ipairs(layer.edges) do
+              local from, to = edge[2].from.position, edge[2].to.position
+              if from.x < 450.5 and to.x >= 450.5 then
+                local y = from.y + (to.y - from.y) * (450.5 - from.x) / (to.x - from.x)
+                assert(y < 121 or y > 136, "line through wall")
+                storage.chart_field = true
+              end
+            end
+          end
         end
         if not c.get_main_inventory().is_empty() then
           storage.field_packed = true

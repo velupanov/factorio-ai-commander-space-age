@@ -93,6 +93,19 @@ local function rail_test(s, c, phase, say)
     return t.human.get_main_inventory()
   end
   Work.tick(handlers, desktop, say)
+  RouteMap.tick(storage.agents.main)
+  local layer = storage.companion_route_map
+  if layer and layer.by_train and #layer.edges > 0 then
+    local line = layer.edges[1][2]
+    assert(line.render_mode == "chart" and line.color.r > line.color.b)
+    local label = layer.marks[#layer.marks][3]
+    if label.text:find("Recover items", 1, true) then
+      t.rail_out = true
+    end
+    if label.text:find("Return recovered items", 1, true) then
+      t.rail_home = true
+    end
+  end
   if phase == "rail_wait" and train.station == t.src then
     assert(not t.car.get_driver() and not train.manual_mode)
     assert(Factory.lookup(desktop, { kind = "corpses", item = "stone-brick" }).total == 1)
@@ -145,6 +158,8 @@ local function rail_test(s, c, phase, say)
     local held = t.human.get_main_inventory().find_item_stack("blueprint")
     assert(held.valid_for_read and held.label == "Keep these settings")
     assert(t.car.get_inventory(defines.inventory.cargo_wagon).is_empty())
+    assert(t.rail_out and t.rail_home, "Missing rail route on map")
+    log("CHART_TRAIN_OK")
     log("TRAIN_TRIP_OK")
     log("RECOVERY_OK")
     storage.test_phase = "done"
