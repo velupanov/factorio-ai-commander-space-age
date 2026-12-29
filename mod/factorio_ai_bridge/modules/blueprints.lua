@@ -8,7 +8,8 @@ local Scanner = require("modules.scanner")
 local World = require("modules.world_map")
 local Draft = require("modules.blueprint_draft")
 local Direct = require("modules.direct_build")
-local P = { reset_drafts = Draft.reset, parts = Draft.parts }
+local Turrets = require("modules.turret_service")
+local P = { turret_scan = Turrets.scan, reset_drafts = Draft.reset, parts = Draft.parts }
 -- Bound the amount of work scanned per engineer step, never the number of ghosts.
 local PROJECT_BATCH = 256
 local function state(p)
@@ -316,6 +317,9 @@ function P.submit(p, a)
     return { started = true, auto = st.auto },
       st.auto and "I'll help with your next blueprint." or "Automatic help off for future blueprints."
   end
+  if a.op == "connect" then
+    return Turrets.submit(p, a, st, project)
+  end
   if a.op == "save" then
     return Draft.save(p, a, selected)
   end
@@ -324,7 +328,7 @@ function P.submit(p, a)
     if not bp then
       return { error = at }
     end
-    return Direct.submit(p, bp, at, st, project, PROJECT_BATCH, zones(p))
+    return Direct.submit(p, bp, at, st, project, PROJECT_BATCH, zones(p), a.connect)
   end
   local pos = anchor(p, a)
   if not pos then
@@ -359,6 +363,7 @@ function P.submit(p, a)
     else
       if not q or q.total >= PROJECT_BATCH then
         q = project(p, a.op == "help_all" and g.position or at)
+        q.connect = a.connect
       end
       local before = q.total
       add(p, st, q, g)
@@ -447,24 +452,44 @@ end
 
 -- Pick one available batch at a time. A missing assembler must not keep
 -- the engineer from laying the belts another player is waiting for.
-function P.choose(p, c, o)
+function P.choose(p, c, o, say)
   local st, q = state(p), o.project
   local protected, ready, types = zones(p), {}, {}
-  for _, row in ipairs(q.rows) do
+  -- Pipes and poles are sequential. Skip previously completed runs.
+  local s = q.service
+  local start = s and s.next or 1
+  if s and s.plan and q.rows[start] and not Turrets.valid(p, q, q.rows[start], protected) then
+    s.changed = true
+  end
+  local last = s and s.plan and not s.changed and math.min(start, #q.rows) or #q.rows
+  for i = start, last do
+    local row = q.rows[i]
     if not row.finished then
       if not row.direct and not valid(p, row) then
         local e = p.surface.find_entity(row.name, row.pos)
+        if e and e.force == p.force then
+          Turrets.track(q, e)
+        end
         done(st, q, row, e and e.force == p.force)
-      elseif F.protected(row.ghost or { position = row.pos }, protected) then
+      elseif
+        (row.utility and q.service.changed) or F.protected(row.ghost or { position = row.pos }, protected)
+      then
+        if row.utility then
+          q.service.changed = true
+        end
         done(st, q, row, false)
-      elseif (row.retry or 0) <= game.tick and (row.direct or row.ghost.is_registered_for_construction()) then
+      elseif
+        (not row.utility or row.id == q.service.next)
+        and (row.retry or 0) <= game.tick
+        and (row.direct or row.ghost.is_registered_for_construction())
+      then
         local t = types[row.item]
         if not t then
           t = { count = 0, distance = math.huge }
           types[row.item] = t
           ready[#ready + 1] = t
         end
-        t.count = t.count + row.count
+        t.count = row.utility and q.bill[row.item] or t.count + row.count
         local d = util.dist(c.position, row.pos)
         if d < t.distance then
           t.row, t.distance = row, d
@@ -473,11 +498,17 @@ function P.choose(p, c, o)
     end
   end
   if not next(q.bill) then
+    if q.service and Turrets.advance(p, c, q, o, say, protected) then
+      return false
+    end
     for i, v in ipairs(st.queue) do
       if v == q then
         table.remove(st.queue, i)
         break
       end
+    end
+    if q.service then
+      return nil, Turrets.report(q)
     end
     if q.direct then
       return nil,
@@ -541,8 +572,19 @@ function P.build(p, c, o)
     return "skip"
   end
   if row.direct then
-    local result = Direct.place(p, row, o.project, inv, spec, zones(p))
+    local q, z = o.project, zones(p)
+    local result, e
+    if row.utility and not Turrets.valid(p, q, row, z) then
+      result = "occupied"
+    else
+      result, e = Direct.place(p, row, q, inv, spec, z)
+    end
     if result == "built" or result == "occupied" or result == "rejected" then
+      if row.utility then
+        Turrets.built(q, row, e)
+      elseif e then
+        Turrets.track(q, e)
+      end
       done(state(p), o.project, row, result == "built")
     end
     return result
@@ -561,6 +603,7 @@ function P.build(p, c, o)
   -- Native revive retains recipes, directions, circuit settings and item requests.
   if entity and entity.valid then
     F.changed(entity)
+    Turrets.track(o.project, entity)
   end
   done(state(p), o.project, row, true)
   return "built"

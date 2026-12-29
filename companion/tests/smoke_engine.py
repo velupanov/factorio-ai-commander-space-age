@@ -32,13 +32,14 @@ with tempfile.TemporaryDirectory(dir=root / "dist") as temp:
         )
     # Headless benchmark mode does not update player charts. Only the generated
     # fixture chunks below are visible for this native blueprint test.
+    turret_only = "--turrets-only" in sys.argv
     circuit_only = "--circuits-only" in sys.argv
     bp = mod / "modules/blueprints.lua"
     bp.write_text(
         bp.read_text().replace(
             "p.force.is_chunk_charted(p.surface, { i, j })",
             "p.surface.is_chunk_generated({i,j})"
-            if circuit_only
+            if circuit_only or turret_only
             else "(i >= 3 and i <= 7 and j >= 3 and j <= 4)",
         )
     )
@@ -56,6 +57,8 @@ with tempfile.TemporaryDirectory(dir=root / "dist") as temp:
         "robot_survey",
         "circuit_work",
         "direct_build",
+        "turret_routes",
+        "map_pins",
     ):
         target = mod / f"modules/{module}.lua"
         source_text = target.read_text()
@@ -85,6 +88,8 @@ with tempfile.TemporaryDirectory(dir=root / "dist") as temp:
         first = 'if phase=="craft" then robot_start(s,c) return end'
     if circuit_only:
         first = 'if phase=="craft" then freight_start(s,c) storage.test_phase="signals_start" return end'
+    if turret_only:
+        first = 'if phase=="craft" then freight_start(s,c) desktop.force.chart_all(s) storage.test_phase="gun_start" return end'
     redesign = (here / "redesign.lua").read_text()
     if redesign_only:
         redesign = redesign.replace('"begin_stock"', '"done"')
@@ -95,6 +100,7 @@ with tempfile.TemporaryDirectory(dir=root / "dist") as temp:
     harness = (
         (here / "engine.lua")
         .read_text()
+        .replace("-- INSERT_TURRETS", (here / "turrets.lua").read_text() if turret_only else "")
         .replace("-- INSERT_CIRCUITS", (here / "circuits.lua").read_text() if circuit_only else "")
         .replace("-- INSERT_ROBOTS", (here / "robots.lua").read_text() if robot_only else "")
         .replace("-- INSERT_WORKSHOP", (here / "workshop.lua").read_text())
@@ -166,12 +172,21 @@ with tempfile.TemporaryDirectory(dir=root / "dist") as temp:
         check=False,
     )
     if run.returncode or not all(
-        mark in run.stdout for mark in ("COMMANDER_SMOKE_OK", "ROUTINE_START_OK", "CLEARANCE_REVIEW_OK")
+        mark in run.stdout
+        for mark in (
+            "COMMANDER_SMOKE_OK",
+            "ROUTINE_START_OK",
+            "CLEARANCE_REVIEW_OK",
+            "STATUS_TIER_OK",
+            "STEER_OK",
+        )
     ):
         raise SystemExit((run.stdout + run.stderr)[-1800:])
     if "--base-only" in sys.argv:
         assert "Loading mod space-age" not in run.stdout
-    print("COMMANDER_SMOKE_OK LONG_CHAT_OK MAP_SEARCH_OK ROUTINE_START_OK CLEARANCE_REVIEW_OK")
+    print(
+        "COMMANDER_SMOKE_OK STATUS_TIER_OK STEER_OK LONG_CHAT_OK MAP_SEARCH_OK ROUTINE_START_OK CLEARANCE_REVIEW_OK"
+    )
     if robot_only:
         survey = subprocess.run(
             [
@@ -206,7 +221,9 @@ with tempfile.TemporaryDirectory(dir=root / "dist") as temp:
             "--benchmark",
             "/fixture/test.zip",
             "--benchmark-ticks",
-            "12000"
+            "18000"
+            if turret_only
+            else "12000"
             if circuit_only
             else "56000"
             if robot_only
@@ -313,7 +330,16 @@ with tempfile.TemporaryDirectory(dir=root / "dist") as temp:
             "LIVE_CIRCUIT_OK",
             "DIRECT_TURRETS_OK",
         ]
-    checks.extend(("SAVED_QUEUE_OK", "GHOST_RELOAD_OK"))
+    if turret_only:
+        checks = [
+            "MAP_PINS_OK",
+            "TURRET_SERVICE_OK",
+            "TURRET_RECONNECT_OK",
+            "TURRET_SHARED_OK",
+            "TURRET_STALE_OK",
+            "TEMP_PIN_EXPIRY_OK",
+        ]
+    checks.extend(("SAVED_QUEUE_OK", "GHOST_RELOAD_OK", "PIN_RELOAD_OK"))
     if run.returncode or not all(check in run.stdout for check in checks):
         raise SystemExit(
             "\n".join(
@@ -324,7 +350,8 @@ with tempfile.TemporaryDirectory(dir=root / "dist") as temp:
         )
     print(" ".join(checks))
     if (
-        circuit_only
+        turret_only
+        or circuit_only
         or robot_only
         or workshop_only
         or freight_only

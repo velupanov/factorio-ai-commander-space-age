@@ -243,6 +243,18 @@ function P.describe(o, c, a, pending)
     r.path = o.target and (o.target.name .. at(o.target.pos))
       or (q.direct and "Checking remaining parts" or "Checking remaining ghosts")
     r.ratio = q.built / math.max(1, q.total)
+    if q.service and (q.service.plan or stage == "turret_check") then
+      local s = q.service
+      r.title = ("Turret supply   /   %d of %d checked"):format(s.index - 1, #s.targets)
+      if stage == "turret_check" then
+        r.phase = "Checking power and fuel"
+      end
+      if s.detail then
+        r.path = s.detail
+      end
+      r.ratio = (s.index - 1 + (s.plan and (s.next - s.first) / math.max(1, q.total - s.first + 1) or 0))
+        / #s.targets
+    end
   end
   if o.recovery then
     r.title = "Recover belongings"

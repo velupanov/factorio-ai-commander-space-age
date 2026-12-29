@@ -10,7 +10,7 @@ key for your connection to the Mac. They do not contain a model API key.
    Keep the Mac awake with Commander running. The destination is in pair\mac.txt
    (TCP 28443 by default). Tailscale is optional for a separate VPN pairing.
 3. Press Win+R, enter %APPDATA%\Factorio\mods and copy just the inner
-   factorio_ai_bridge_0.11.0.zip there. Leave that zip compressed. For portable
+   factorio_ai_bridge_0.12.0.zip there. Leave that zip compressed. For portable
    Factorio use its own mods folder. Disable other copies of AI Bridge.
 4. In Steam, open Factorio > Properties > General > Launch Options. Add
    --enable-lua-udp 27200
@@ -42,6 +42,37 @@ Write in any language your model understands. Replies follow your latest
 message. Buttons, local status messages and prototype names stay in English.
 For example, try "Построй линию электронных схем. Подведи ленты и питание."
 Russian shortcuts include следуй за мной, одобряю, отмена, стоп and очистить.
+
+Steer a reply
+   Send a correction while the model is working. The status shows Updating
+   request. For example, send "Поставь лазерные турели" and then "Только
+   на севере, пока покажи план". The latest correction wins. You get one
+   final answer. The Mac interrupts the old generation and starts another
+   with the updates and completed tool results. Both may use plan allowance.
+   Existing jobs and accepted orders stay in place. Check Tasks and use Stop
+   to halt work. Approve, Cancel, Stop and other local controls stay immediate.
+
+Response status and speed
+   A separate line shows the current reply stage, model call and elapsed game
+   time. Reasoning appears when the provider signals that stage. The game
+   receives no private reasoning text. Local commands use the Local label.
+   Click Normal or Fast in Engineer, type tier fast or tier normal in chat,
+   or use /fai-tier fast or /fai-tier normal in the console. /fai-tier alone
+   toggles the setting for future requests in this save. Normal is the default.
+   Fast requests priority on the same model. It can consume more allowance.
+   Fast requested means the result is unconfirmed. Normal fallback means
+   normal service was used. This never switches a subscription to API billing.
+
+Map markers
+   Ask "Отметь на карте, где ты нашёл нефть" or "Убери метку у турели".
+   The engineer marks charted locations on your current surface. Open the map
+   to see Engineer #ID and the label. Manual pins stay until removed. Pins you
+   create or edit yourself are left alone. Local chat shortcuts work offline.
+   pin 120 -35 Oil     Add a marker at X 120, Y -35
+   pins                List the engineer's markers on this surface
+   unpin 3             Remove marker #3
+   unpin all           Clear the engineer's markers on this surface
+   Russian shortcuts include метка 120 -35 Нефть, метки and сними метку 3.
 
 Map and memory
    Ask "Find all idle assemblers on the whole planet. Give coordinates and
@@ -237,13 +268,27 @@ Robot logistics
 Building from scratch
    Ask in chat, for example "Build one laser turret and one flamethrower
    turret side by side near me. No ghosts." The engineer looks up actual
-   building sizes and uses real parts. Specify power, pipes, oil and ammo as
-   needed. Placement alone does not ensure the defenses have supplies.
+   building sizes and uses real parts. It also checks power and oil after
+   direct construction or shared blueprint work. Marking ghosts alone leaves
+   construction to you. Ask for placement only to skip utility work.
    place laser-turret              Build a single turret on clear ground
    place flamethrower-turret 120 30.5    Build at this center facing north
    These place commands also work offline. Optional directions are 0 north,
    4 east, 8 south and 12 west. Use a whole number for an even tile dimension
    and a half tile for an odd dimension. Existing equipment stays in place.
+
+   turrets check             Count ready laser and flame turrets within 48 tiles
+   turrets connect           Check and connect turrets within 48 tiles
+   turrets connect 120 30    Work around that point instead of your position
+
+   The engineer extends a live grid with small or medium poles and finds
+   available crude oil, light oil or heavy oil. It can run normal pipes and
+   underground pairs, including to a dry branch serving only flamethrowers.
+   Source and work markers expire after five game minutes. Protected areas,
+   other fluids, distinct power grids or excessive pipe length can block work.
+   The final report checks grid power and stored laser charge or oil in the
+   line and the turret. It cannot guarantee fuel or power under sustained fire.
+   Ask for a recheck after resolving a shortage or a blocked route.
 
    Ask for a custom design or a repeated pattern without holding a blueprint.
    For example "Design a constant X=8, multiply X by 3 into Y, light a lamp

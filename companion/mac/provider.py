@@ -6,7 +6,9 @@ import http.client
 import json
 import os
 import secrets
+import socket
 import tempfile
+import threading
 import time
 import uuid
 import webbrowser
@@ -36,6 +38,10 @@ class ProviderError(Exception):
     """Messages are local diagnostics only. Never include requests, tokens or response bodies."""
 
 
+class TierRejected(ProviderError):
+    """Explicit parameter rejection before generation began."""
+
+
 def save(path, data):
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as f:
@@ -51,8 +57,36 @@ def load(path):
     return json.loads(path.read_text())
 
 
+class InferenceControl:
+    """Only the current generation's socket may be interrupted. Auth is separate."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.sock: socket.socket | None = None
+        self.cancelled = False
+
+    def attach(self, sock):
+        with self.lock:
+            if self.cancelled:
+                raise ProviderError("Generation superseded.")
+            self.sock = sock
+
+    def detach(self):
+        with self.lock:
+            self.sock = None
+
+    def cancel(self):
+        with self.lock:
+            self.cancelled = True
+            if self.sock is not None:
+                try:
+                    self.sock.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+
+
 @contextmanager
-def request(url, token=None, body=None, form=False):
+def request(url, token=None, body=None, form=False, control=None):
     address = urlsplit(url)
     if address.scheme != "https" or address.netloc not in ("auth.openai.com", "api.openai.com"):
         raise ProviderError("Unexpected provider endpoint.")
@@ -69,14 +103,28 @@ def request(url, token=None, body=None, form=False):
                 if form
                 else json.dumps(body, allow_nan=False, ensure_ascii=False, separators=(",", ":"))
             ).encode()
+        if control is not None:
+            conn.connect()
+            control.attach(conn.sock)
         conn.request("POST" if body is not None else "GET", address.path, body, headers)
         res = conn.getresponse()
         if res.status != 200:
-            if res.status in (400, 413) and b"context_length_exceeded" in res.read(65536):
-                raise ContextExceeded
+            if res.status in (400, 413, 422):
+                raw = res.read(65536)
+                if b"context_length_exceeded" in raw:
+                    raise ContextExceeded
+                if res.status in (400, 422):
+                    try:
+                        error = json.loads(raw)["error"]
+                    except (ValueError, TypeError, KeyError):
+                        error = None
+                    if isinstance(error, dict) and error.get("param") == "service_tier":
+                        raise TierRejected("Requested service tier unavailable.")
             raise ProviderError(f"Provider returned HTTP {res.status}.")
         yield res
     finally:
+        if control is not None:
+            control.detach()
         conn.close()
 
 
@@ -260,8 +308,17 @@ def api_key():
     return key
 
 
-def streamed(res):
-    text = []
+def actual_tier(response):
+    value = response.get("service_tier")
+    if value in ("priority", "fast"):
+        return "fast"
+    if value in ("default", "standard", "normal"):
+        return "normal"
+    return None
+
+
+def streamed(res, progress=None):
+    text: list[str] = []
     size = 0
     while line := res.readline(LIMIT):
         size += len(line)
@@ -273,6 +330,19 @@ def streamed(res):
         if data == b"[DONE]":
             break
         event = json.loads(data)
+        kind = event["type"]
+        if progress:
+            # No streamed text, reasoning or provider metadata crosses into the game.
+            if kind.startswith(("response.reasoning.", "response.reasoning_")) or (
+                kind == "response.output_item.added" and event.get("item", {}).get("type") == "reasoning"
+            ):
+                progress("reasoning")
+            elif kind in ("response.created", "response.in_progress"):
+                progress("processing")
+            elif kind == "response.output_text.delta" and not text:
+                progress("writing")
+            elif kind == "response.completed":
+                progress("received", actual_tier(event.get("response") or {}))
         if event["type"] == "response.output_text.delta":
             text.append(event["delta"])
         if event["type"] == "response.completed" and text:
@@ -288,6 +358,7 @@ class Model:
     def __init__(self, backend, name=None):
         self.backend = backend
         self.name = name or ASTRA
+        self.fast_supported = backend == "api"
         self.effort = "high" if self.name == ASTRA else None
         self.window = 922000 if self.name == ASTRA else 128000
         if backend == "plan":
@@ -295,6 +366,11 @@ class Model:
             info = next((m for m in models if m.get("visibility") == "list" and m["slug"] == self.name), None)
             if not info:
                 raise ProviderError("Selected model unavailable on this account.")
+            self.fast_supported = any(
+                v.get("id") in ("priority", "fast")
+                for v in info.get("service_tiers") or []
+                if isinstance(v, dict)
+            ) or "fast" in (info.get("additional_speed_tiers") or [])
             self.default_window = info.get("context_window") or self.window
             self.window = info.get("max_context_window") or self.default_window
             levels = {x["effort"] for x in info.get("supported_reasoning_levels", [])}
@@ -310,8 +386,21 @@ class Model:
             f"Using {backend} model {self.name}, reasoning {self.effort or 'default'}, window {self.window}."
         )
 
-    def __call__(self, instructions, context):
+    def __call__(self, instructions, context, *, fast=False, progress=None, control=None):
+        # Speed is independent of model, reasoning effort and context size.
         turns = messages(context)
+        tier = {"service_tier": "priority"} if fast and self.fast_supported else {}
+        try:
+            return self._generate(instructions, turns, tier, progress, control)
+        except TierRejected:
+            if not tier:
+                raise
+            if progress:
+                progress("request", "normal")
+            return self._generate(instructions, turns, {}, progress, control)
+
+    def _generate(self, instructions, turns, tier, progress, control):
+        options = {"control": control} if control is not None else {}
         if self.backend == "plan":
             body = {
                 "model": self.name,
@@ -319,18 +408,22 @@ class Model:
                 "stream": True,
                 "instructions": instructions,
                 "input": turns,
+                **tier,
             }
             if self.effort:
                 body["reasoning"] = {"effort": self.effort}
-            with request(API + "/responses", token=plan_token(), body=body) as res:
-                return json.loads(streamed(res))
+            with request(API + "/responses", token=plan_token(), body=body, **options) as res:
+                return json.loads(streamed(res, progress))
         payload = {
             "model": self.name,
             "store": False,
             "messages": [{"role": "developer", "content": instructions}, *turns],
             "response_format": {"type": "json_object"},
+            **tier,
         }
         if self.effort:
             payload["reasoning_effort"] = self.effort
-        result = fetch(API + "/chat/completions", token=api_key(), body=payload)
+        result = fetch(API + "/chat/completions", token=api_key(), body=payload, **options)
+        if progress:
+            progress("received", actual_tier(result))
         return json.loads(result["choices"][0]["message"]["content"])

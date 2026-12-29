@@ -1165,7 +1165,7 @@ local function advance(h, p, s, a, c, say)
     if o.stage == "waiting" and game.tick < o.retry and o.target and (o.target.direct or o.target.ghost.valid) then
       return
     end
-    local ok, result = Blueprints.choose(p, c, o)
+    local ok, result = Blueprints.choose(p, c, o, say)
     if result then
       return finish(a, s, result, say)
     end
@@ -1671,7 +1671,9 @@ local function run(h, p, say)
       s.order = o
     else
       local text, started = M.begin(h, p, o, entry.confirmed)
-      if started and o.project then
+      if started and o.project and o.project.service then
+        say("Checking turret connections.")
+      elseif started and o.project then
         say(
           (
             o.project.direct and "Building %d parts directly at (%g, %g)."

@@ -88,7 +88,7 @@ function M.smoke()
     callbacks["fai-" .. name]({ player_index = 1, parameter = value })
   end
   local index, session = 0, nil
-  local function send(name, args, repeat_id)
+  local function send(name, args, repeat_id, scope, revision)
     if not repeat_id then
       index = index + 1
     end
@@ -97,7 +97,13 @@ function M.smoke()
     local payload = "FC1 "
       .. id
       .. " 1\n"
-      .. api.table_to_json({ cmd = name, args = args or {}, session = session })
+      .. api.table_to_json({
+        cmd = name,
+        args = args or {},
+        session = session,
+        turn_id = scope,
+        revision = revision,
+      })
     receiver({ payload = payload, source_port = 45678, player_index = 1 })
     if not wire then
       return nil
@@ -130,6 +136,9 @@ function M.smoke()
   w.location = { x = 99, y = 131 }
   refresh(desktop)
   assert(w.location.x == 99 and w.location.y == 131)
+  assert(w.response.fai_chat_tier.caption == "Normal")
+  click(w.response.fai_chat_tier)
+  assert(w.response.fai_chat_tier.caption == "Fast")
   field.text = "hello"
   click(field, defines.events.on_gui_confirmed)
   assert(field.text == "" and w.messages.scrolled)
@@ -137,15 +146,101 @@ function M.smoke()
   assert(poll.event.question == "hello" and poll.context.surface == "nauvis")
   session = poll.session
   assert(send("poll", {}, true).event.question == "hello")
+  assert(poll.event.tier == "fast" and poll.event.turn_id)
+  assert(
+    send("answer_status", { turn_id = poll.event.turn_id, phase = "reasoning", tier = "requested", step = 1 }).active
+  )
+  assert(w.response.phase.caption:find("Reasoning") and w.response.phase.caption:find("Fast"))
+  cmd("tier", "normal")
+  assert(w.response.fai_chat_tier.caption == "Normal" and w.response.phase.caption:find("Fast"))
+  assert(
+    not send(
+      "answer_status",
+      { turn_id = poll.event.turn_id, phase = "untrusted content", tier = "fast", step = 2 }
+    ).active
+  )
+  assert(
+    send("answer_status", { turn_id = poll.event.turn_id, phase = "received", tier = "normal", step = 2 }).active
+  )
+  assert(w.response.phase.caption:find("Normal fallback"))
+  assert(
+    not send("answer_status", { turn_id = poll.event.turn_id, phase = "reasoning", tier = "fast", step = 1 }).active
+  )
   assert(not send("poll").event)
   field.text = "Оптимизируй моё производство"
   click(field, defines.events.on_gui_confirmed)
   local request = send("poll")
+  assert(request.event.tier == "normal")
+  assert(
+    not send("answer_status", { turn_id = poll.event.turn_id, phase = "writing", tier = "fast", step = 2 }).active
+  )
+  assert(not send("reply", { turn_id = poll.event.turn_id, message = "stale" }).sent)
+  assert(
+    send("answer_status", { turn_id = request.event.turn_id, phase = "writing", tier = "normal", step = 2 }).active
+  )
+  assert(w.response.phase.caption:find("Generating"))
   assert(
     request.event.question == "Оптимизируй моё производство"
       and request.context.teammate.autonomous
   )
   assert(send("reply", { message = "Проверяю производство." }).sent)
+  assert(w.response.phase.caption:find("Reply ready"))
+  cmd("ask", "tier fast")
+  assert(w.response.fai_chat_tier.caption == "Fast")
+  cmd("tier")
+  assert(w.response.fai_chat_tier.caption == "Normal")
+  log("STATUS_TIER_OK")
+  do
+    cmd("ask", "Поставь лазер")
+    local current = send("poll").event
+    local id = current.turn_id
+    local function scoped(cmd, args, rev)
+      return send(cmd, args, false, id, rev)
+    end
+    assert(current.revision == 0)
+    local status = { turn_id = id, step = 1, phase = "reasoning", tier = "normal" }
+    assert(scoped("answer_status", status, 0).active)
+    assert(scoped("text_part", { kind = "reply", index = 1, final = false, message = "stale" }, 0).received)
+    field.text = "Только на севере"
+    click(field, defines.events.on_gui_confirmed)
+    assert(w.response.phase.caption:find("Updating request") and #queue == 0)
+    assert(scoped("map_pin", { op = "add", x = 0, y = 0 }, 0).steered)
+    assert(scoped("text_part", { kind = "reply", index = 2, final = true, message = "wrong" }, 0).steered)
+    assert(scoped("propose", { action = "blueprint", op = "off" }, 0).steered)
+    assert(storage.companion_blueprints.auto)
+    cmd("ask", "Пока только план")
+    local changed = scoped("answer_status", status, 0)
+    assert(changed.steered and not changed.submitted and changed.revision == 2 and #queue == 0)
+    assert(
+      changed.steering[1] == "Только на севере"
+        and changed.steering[2] == "Пока только план"
+    )
+    assert(scoped("reply", { message = "wrong" }, 1).steered)
+    assert(scoped("propose_tasks", { orders = { { action = "come" } } }, 1).steered)
+    status.step = 2
+    assert(scoped("answer_status", status, 2).active)
+    assert(scoped("reply", { message = "План для севера" }, 2).sent)
+    assert(scoped("reply", { message = "duplicate" }, 2).interrupted)
+    local replies = send("history", { start = 1, last = 2 }).rows
+    assert(
+      replies[2].question
+        == "Поставь лазер\n\nТолько на севере\n\nПока только план"
+    )
+    assert(replies[2].answer == "План для севера" and not send("poll").event)
+    cmd("ask", "Link timeout")
+    local lost = send("poll").event
+    status.turn_id = lost.turn_id
+    assert(send("answer_status", status, false, lost.turn_id, 0).active)
+    assert(not send("poll").event and not thinking)
+    cmd("ask", "New message")
+    assert(send("poll").event.question == "New message")
+    assert(send("reply", { message = "old" }, false, lost.turn_id, 0).interrupted)
+    assert(send("reply", { message = "received" }).sent)
+    -- Restore the first exchange for the long chat and reload tests below.
+    Dialog.clear(desktop)
+    Dialog.record(desktop, request.event.question, "Проверяю производство.")
+    log("STEER_OK")
+  end
   do
     local prev = send("history", { start = 1, last = 1 }).rows[1]
     assert(prev.question == request.event.question and prev.answer == "Проверяю производство.")
@@ -430,6 +525,9 @@ function M.smoke()
   storage.test_old_tile = assert(
     s.create_entity({ name = "tile-ghost", inner_name = "stone-path", position = { -8.5, 23.5 }, force = f })
   )
+  local saved_pin = Pins.change(desktop, { op = "add", x = 0, y = 0, label = "Точка" })
+  assert(saved_pin.id, api.table_to_json(saved_pin))
+  storage.test_pin = saved_pin.id
   storage.test_phase = "restore_work"
   log("COMMANDER_SMOKE_OK")
 end
@@ -442,6 +540,7 @@ end
 -- INSERT_FREIGHT
 -- INSERT_WORKSHOP
 -- INSERT_ROBOTS
+-- INSERT_TURRETS
 -- INSERT_CIRCUITS
 real_script.on_nth_tick(5, function()
   local s = _G.game.surfaces[1]
@@ -467,6 +566,10 @@ real_script.on_nth_tick(5, function()
     assert(tiles.total == 1 and tiles.rows[1].type == "tile-ghost" and not next(tiles.need))
     assert(storage.test_old_tile.destroy())
     assert(storage.test_old_ghost.destroy())
+    local pin = Pins.list(desktop, {}).rows[1]
+    assert(pin.id == storage.test_pin and pin.label == "Точка")
+    assert(Pins.change(desktop, { op = "remove", id = pin.id }).removed == 1)
+    log("PIN_RELOAD_OK")
     log("GHOST_RELOAD_OK")
     storage.restored = true
   end
@@ -494,6 +597,9 @@ real_script.on_nth_tick(5, function()
   local say = function(text)
     storage.last_report = text
     log(text)
+  end
+  if phase:find("^gun_") then
+    return test_turrets(s, c, phase, say)
   end
   if phase:find("^signals_") then
     return test_circuits(s, c, phase, say)

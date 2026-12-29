@@ -161,15 +161,20 @@ function UI.refresh(p, state)
     return
   end
   -- Recreate older serialized windows and preserve an unsent draft.
-  if not w.activity or not w.navigation then
+  if not w.activity or not w.navigation or not w.response then
     UI.open(p)
     w = window(p)
   end
   w.status.caption = state.status
+  w.response.phase.caption = state.response or "Ready"
+  w.response.phase.style.font_color = state.busy and { 0.4, 0.9, 1 } or { 0.74, 0.82, 0.85 }
+  local speed = w.response.fai_chat_tier
+  speed.caption = state.tier == "fast" and "Fast" or "Normal"
+  speed.style.font_color = state.tier == "fast" and { 0.6, 0.23, 0 } or { 0.08, 0.12, 0.14 }
   show_activity(w, state.work)
   local screen = math.floor(p.display_resolution.height / p.display_scale)
   local space = screen
-    - 300
+    - 335
     - (w.fai_chat_long.visible and 94 or 0)
     - (state.work and 140 or 0)
     - (state.pending and 65 or 0)
@@ -191,8 +196,8 @@ function UI.open(p)
   end
   local w = window(p)
   local draft
-  if w and (not w.activity or not w.navigation) then
-    draft = w.compose.fai_chat_input.text
+  if w and (not w.activity or not w.navigation or not w.response) then
+    draft = input(w).text
     w.destroy()
     w = nil
   end
@@ -212,6 +217,19 @@ function UI.open(p)
     button(title, "newer", "Newer", "Next messages")
     button(title, "close", "Close", "Keep working in the background")
     w.add({ type = "label", name = "status", caption = "Ready" }).style.font_color = { 0.65, 0.85, 0.65 }
+    local response = w.add({ type = "flow", direction = "horizontal", name = "response" })
+    response.style.horizontally_stretchable = true
+    local phase = response.add({ type = "label", name = "phase", caption = "Ready" })
+    phase.style.horizontally_stretchable = true
+    phase.style.font = "default-bold"
+    phase.style.maximal_width = width - 138
+    local speed = button(
+      response,
+      "tier",
+      "Normal",
+      "Switch Normal / Fast on the next request. Fast uses more allowance. Reasoning stays the same."
+    )
+    speed.style.width = 88
     activity(w, width)
     local pane = w.add({
       type = "scroll-pane",

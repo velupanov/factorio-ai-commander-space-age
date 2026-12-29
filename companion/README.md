@@ -28,6 +28,29 @@ Factorio + AI Bridge <-- localhost UDP --> FactoryBridge.exe
 
 Engineer opens under the upper-left toolbar. Drag the title to reposition the window. Closing the window keeps the order running. Reopen it with the top button or `/fai-chat`. The task panel preserves the active step independently of chat history. It shows elapsed game time, current operation, next steps, shortages and progress within the current step. Hover over the detail line for long lists. The engineer checks available supplies every five game seconds and tests real output once per game second. The panel counts physical robot placements separately from pending ghosts.
 
+### Reply status and speed
+
+The response line shows a local command, context loading, compaction, a model request, reasoning when signaled, generation and tool activity. The counter shows the model call within the current reply. The time is elapsed simulation time. The Mac forwards only stage names and counters for progress. Reasoning text stays out of the game and chat history.
+
+Click **Normal** or **Fast**, type `tier fast` or `tier normal` in Engineer, or use `/fai-tier [fast|normal]` in the console. Omitting the argument toggles speed. Normal is the per-player default in each save. The change takes effect on the next request, including its tool loop. Fast requests priority on the same model with the same reasoning effort. It may use more plan allowance or cost more in explicit API mode. **Fast requested** means unconfirmed. **Fast** on the response line means the provider confirmed priority. **Normal fallback** means priority was unavailable, rejected or downgraded. The gateway never moves from the subscription to paid API calls on its own.
+
+### Steering a reply
+
+Send another chat message while a model request is in progress to refine it. For example, follow “Поставь турели” with “Только на северной стене, сначала покажи план”. **Updating request** signals that the game accepted the update. The Mac checks for corrections between stages and every 400 ms even when inference is silent. It interrupts the old request and regenerates with the original question, ordered corrections and completed tool results. Each attempt may consume allowance. The saved conversation records a single combined exchange.
+
+The game checks the turn and revision before executing commands and accepting replies, including fragmented messages. Corrections cannot approve an order. Jobs already accepted by the game continue. Use **Tasks** to inspect them, **Stop** to halt them and **Cancel** for a pending review. Local controls stay immediate.
+
+### Map markers
+
+Ask “Отметь на карте, где ты нашёл нефть” or “Сними метку у восточной стены”. The engineer can use `map_pin` alongside a work order. Each pin gets an **Engineer #ID** label. Only charted positions on the current surface are eligible. Manual markers survive reloads. Changing the label, icon or position of a marker makes it yours. Editing other people's markers is unsupported. Only the engineer's own unchanged labels and positions can appear in the model's pin list.
+
+| Local chat command | Result |
+| --- | --- |
+| `pin 120 -35 Oil` or `метка 120 -35 Нефть` | Mark X 120, Y −35. Plain labels can use up to 96 UTF-8 bytes. |
+| `pins` or `метки` | List up to 32 markers. Use the returned offset for the next page. |
+| `unpin 3` or `сними метку 3` | Remove your engineer's marker #3. |
+| `unpin all` or `сними метки` | Clear the engineer's markers on this surface. |
+
 ### Working together
 
 Chat in any language supported by the model. The engineer responds in the language of your latest message. For example, try “Построй линию электронных схем. Подведи ленты и питание.” When a review appears, use **Approve** or type `одобряю`. Russian shortcuts include `следуй за мной`, `отмена`, `стоп` and `очистить`. Buttons, local status messages, offline commands and prototype IDs remain in English unless a shortcut is listed.
@@ -100,9 +123,17 @@ A new robot factory reads fleet totals from its own roboport and limits the two 
 
 New construction starts immediately. Review changes to existing equipment, turret feeds, robot limits, loading, power restoration and network mergers in game. The engineer rechecks the affected objects before editing them. Shared requester sections are preserved. For a read-only estimate ask for a plan and materials first.
 
+### Turret supply
+
+The engineer checks new laser turrets and flamethrowers after direct construction or a shared blueprint job, including ghosts finished by robots. A ghost-only request just marks the design. Ask for placement only to skip connections. For existing turrets use `turrets check` or `turrets connect`. Both commands take an optional X Y center and default to 48 tiles around the player. In chat the model can use `turret_scan` and `propose_turrets` with a radius up to 256, an entity name or a specific unit ID. The first is read-only. The second queues additive work.
+
+The engineer searches charted ground on the same surface. It extends an operating power network with small or medium poles and routes pipes from accessible outlets of crude oil, light oil or heavy oil. It can use underground pairs to cross obstacles and fill an empty branch that serves only flamethrowers. It checks clearance, protected zones, other networks, fluid conflicts and pipeline extent, and uses the ordinary collection and construction queue. Source and turret markers expire after five minutes of game time. New connections consume supplies from the source network.
+
+Route searches have a finite budget. No new extraction wells, pump chains, grid mergers or changes to existing equipment settings are made. A changed route can leave partial work in place. The final count requires a powered network with stored laser energy, or compatible fuel in the line and in the flamethrower's own buffer. That verifies supply at check time. It does not measure continuous firing capacity.
+
 ### Direct construction and custom designs
 
-Ask in chat for a single building, a new layout, or a repeated cell. Try “Place one laser turret and one flamethrower turret side by side near me. Use real parts without ghosts.” This works with an empty cursor. The engineer can look up the installed game's placeable buildings, their footprints, research, wire reach and placement items. It checks clear, charted ground and protected areas, visits each site, consumes actual items and connects new devices. If a new obstruction appears, the engineer skips the occupied spot. Ask for the power, fuel, pipe and belt connections you want and check operating conditions afterward.
+Ask in chat for a single building, a new layout, or a repeated cell. Try “Place one laser turret and one flamethrower turret side by side near me. Use real parts without ghosts.” This works with an empty cursor. The engineer can look up the installed game's placeable buildings, their footprints, research, wire reach and placement items. It checks clear, charted ground and protected areas, visits each site, consumes actual items and connects new devices. If a new obstruction appears, the engineer skips the occupied spot. Laser and flamethrower supply runs automatically. Specify any other connections you need.
 
 | In-game command | Result |
 | --- | --- |
@@ -311,6 +342,8 @@ dist/venv/bin/python companion/tests/smoke_engine.py --base-only --circuits-only
 dist/venv/bin/python companion/tests/smoke_engine.py --circuits-only
 dist/venv/bin/python companion/tests/smoke_engine.py --base-only --robots-only
 dist/venv/bin/python companion/tests/smoke_engine.py --robots-only
+dist/venv/bin/python companion/tests/smoke_engine.py --turrets-only
+dist/venv/bin/python companion/tests/smoke_engine.py --base-only --turrets-only
 dist/venv/bin/python companion/tests/smoke_engine.py --base-only --rail-only
 dist/venv/bin/python companion/tests/smoke_engine.py --base-only --freight-only
 dist/venv/bin/python companion/tests/smoke_engine.py --base-only --workshop-only

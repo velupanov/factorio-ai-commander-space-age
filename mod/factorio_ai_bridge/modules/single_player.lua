@@ -1,4 +1,5 @@
 -- The network session, voice requests and unapproved proposals are never saved.
+local Pins = require("modules.map_pins")
 local Circuit = require("modules.circuit_work")
 local RobotWork = require("modules.robot_work")
 local Civil = require("modules.civil_works")
@@ -16,6 +17,58 @@ local handlers, listening, read_aloud, speech, last_poll, thinking
 local CHUNK = 48000
 local question, incoming, suggestion, compared, submitted
 local propose
+local answer, sequence = nil, 0
+local phases = {
+  context = "Reading context",
+  steering = "Updating request",
+  request = "Waiting for model",
+  processing = "Processing",
+  reasoning = "Reasoning",
+  writing = "Generating",
+  received = "Reading response",
+  compact = "Compacting chat",
+  inspect = "Inspecting factory",
+  design = "Checking layout",
+  map = "Reading map",
+  supplies = "Checking stock",
+  order = "Submitting order",
+}
+local tier_names = { normal = "Normal", fast = "Fast", requested = "Fast requested", ["local"] = "Local" }
+local function tier(p)
+  return storage.companion_tiers and storage.companion_tiers[p.index] or "normal"
+end
+local function response_status(p)
+  if p.index ~= owner then
+    return "Link to chat"
+  end
+  if answer and thinking then
+    local suffix = answer.step > 0 and ("  /  " .. answer.step) or ""
+    local name = tier_names[answer.tier] or ""
+    if answer.requested == "fast" and answer.tier == "normal" then
+      name = "Normal fallback"
+    end
+    return ("%s%s   ·   %s   ·   %ds"):format(
+      phases[answer.phase],
+      suffix,
+      name,
+      math.floor((game.tick - thinking) / 60)
+    )
+  end
+  if #queue > 0 then
+    return "Queued   ·   " .. #queue
+  end
+  if answer and answer.finished and game.tick - answer.finished < 600 then
+    local name = answer.tier == "normal" and answer.requested == "fast" and "Normal fallback"
+      or tier_names[answer.tier]
+    return (answer.failed and "Request stopped" or "Reply ready")
+      .. "   ·   "
+      .. name
+      .. "   ·   "
+      .. answer.elapsed
+      .. "s"
+  end
+  return "Ready"
+end
 local function active()
   return owner and not game.is_multiplayer() and game.get_player(owner)
 end
@@ -60,19 +113,12 @@ local function refresh(p)
   local linked = owner == p.index
   local online = linked and session and last_poll and game.tick - last_poll < (thinking and 54000 or 3600)
   local status = not linked and "Offline" or online and "Connected" or "Waiting for relay"
-  if thinking and game.tick - thinking > 54000 then
-    thinking = nil
+  if thinking and game.tick - (answer and answer.updated or thinking) > 54000 then
+    thinking, answer, question = nil, nil, nil
   end
   local work
   if p.gui and p.gui.screen.fai_engineer_window then
     work = Work.progress(p, linked and pending)
-  end
-  if linked and not pending then
-    if thinking then
-      status = status .. "   /   Waiting for Mac reply"
-    elseif #queue > 0 then
-      status = status .. "   /   Message queued"
-    end
   end
   if linked and Factory.scanning(p) then
     status = status .. "   /   Checking factory stock"
@@ -80,6 +126,9 @@ local function refresh(p)
   UI.refresh(p, {
     work = work,
     linked = linked,
+    response = response_status(p),
+    busy = thinking ~= nil,
+    tier = tier(p),
     online = online or false,
     read = read_aloud,
     listening = listening,
@@ -91,6 +140,7 @@ local function refresh(p)
   })
 end
 local function reset(index)
+  answer = nil
   Blueprints.reset_drafts()
   Circuit.reset()
   Preview.clear()
@@ -137,7 +187,22 @@ local function execute_text(text)
   return proceed[text:gsub("[%.!]+$", "")] == true
 end
 local function action(p, id, text)
-  if id == "link" then
+  if id == "tier" then
+    local speed = text or ""
+    if speed == "" then
+      speed = tier(p) == "fast" and "normal" or "fast"
+    end
+    if speed ~= "fast" and speed ~= "normal" then
+      UI.say(p, "Use /fai-tier fast or /fai-tier normal.")
+      return false
+    end
+    storage.companion_tiers = storage.companion_tiers or {}
+    storage.companion_tiers[p.index] = speed
+    UI.say(
+      p,
+      "Next request: " .. tier_names[speed] .. (speed == "fast" and ". Fast uses more of your allowance." or ".")
+    )
+  elseif id == "link" then
     if owner == p.index then
       reset(nil)
       UI.say(p, "Disconnected.")
@@ -154,7 +219,7 @@ local function action(p, id, text)
     pending, suggestion = nil, nil
     Preview.clear()
     queue = {}
-    thinking, question, submitted = nil, nil, nil
+    thinking, question, submitted, answer = nil, nil, nil, nil
     say(p, Work.stop(p))
   elseif id == "give" then
     say(p, Work.give(p))
@@ -178,6 +243,9 @@ local function action(p, id, text)
       return false
     end
     local cmd = #text <= 500 and command(text) or ""
+    if cmd == "tier" or cmd == "tier fast" or cmd == "tier normal" or cmd == "fast" or cmd == "normal" then
+      return action(p, "tier", cmd == "tier" and "" or cmd:gsub("^tier ", ""))
+    end
     if owner == p.index and execute_text(cmd) then
       if pending then
         UI.say(p, text, "You")
@@ -235,6 +303,18 @@ local function action(p, id, text)
     elseif owner ~= p.index then
       UI.say(p, "Press Link or type /fai-link first.")
       return false
+    elseif thinking and answer and answer.live then
+      -- A correction supersedes this generation immediately, even while the
+      -- old model result, a command or a multipart reply is in transit.
+      if #question + 2 + #text > 8000000 then
+        UI.say(p, "This request and its updates exceed 8 MB. Shorten the update.")
+        return false
+      end
+      UI.say(p, text, "You")
+      question = question .. "\n\n" .. text
+      answer.steering[#answer.steering + 1] = text
+      answer.updated, answer.phase = game.tick, "steering"
+      incoming, suggestion, compared = nil, nil, false
     elseif #queue >= 64 then
       UI.say(p, "64 messages are waiting. Try again shortly.")
       return false
@@ -275,6 +355,9 @@ end
 function M.tick()
   if game.is_multiplayer() then
     return
+  end
+  if game.tick % 300 == 0 then
+    Pins.tick()
   end
   for _, player in pairs(game.connected_players or {}) do
     Factory.tick(player)
@@ -356,6 +439,8 @@ local function snapshot(player)
     long_chat = true,
     unlocked = unlocked,
     teammate = Work.snapshot(),
+    map_pins = true,
+    turret_service = true,
     blueprints = Blueprints.snapshot(player),
     catalog = Factory.summary(player),
   }
@@ -365,6 +450,7 @@ local errors = {
   beacon_slots = "Not enough empty compatible beacon slots. Check the target and module type.",
   rail_route = "No clear, charted route. Try a different grid connection or track endpoints at least 60 tiles apart.",
   ore = "No suitable explored solid resource patch. Specify the deposit coordinates.",
+  no_turrets = "No accessible laser or flamethrower turrets in that area.",
   cursor_busy = "Empty your cursor for a reusable blueprint.",
   circuit_logic = "Invalid signal, operation or managed combinator. Inspect the settings first.",
   circuit_scan = "Scan the current endpoints before changing a live circuit.",
@@ -499,6 +585,9 @@ propose = function(h, p, a, expected)
     log("[Engineer] Preview: " .. tostring(err))
   end
   res.approval = true
+  if thinking and answer then
+    answer.review = true
+  end
   Dialog.record(p, "Order preview (requires local approval)", o.description)
   local instruction = (o.action == "optimize" or o.action == "redesign")
       and " Type do it, approve or cancel within two game minutes."
@@ -526,9 +615,26 @@ local function dispatch(h, p, r, id, source)
         UI.say(p, "No speech recognized. Check the Windows desktop recognizer and microphone.")
       end
     end
+    -- Only an idle gateway polls. A previous generation can remain here
+    -- after a transport timeout. Never let it swallow future messages.
+    if thinking and answer and answer.live then
+      thinking, question, answer, incoming, suggestion = nil, nil, nil, nil, nil
+      UI.say(p, "Reply interrupted. Check Tasks before resending. Accepted work stays active.")
+    end
     local event = table.remove(queue, 1)
     if event and event.question then
       question, thinking, submitted = event.question, game.tick, false
+      sequence = sequence + 1
+      event.turn_id, event.tier, event.revision = sequence, tier(p), 0
+      answer = {
+        id = sequence,
+        updated = game.tick,
+        phase = "context",
+        step = 0,
+        tier = "local",
+        requested = event.tier,
+        steering = {},
+      }
       suggestion, compared = nil, false
       event.dialog = Dialog.cursor(p)
     end
@@ -545,6 +651,47 @@ local function dispatch(h, p, r, id, source)
       listen = listening and listening.id,
       speak = speak,
     }
+  end
+  -- Check every scoped RPC, including layout fragments, proposals and replies,
+  -- against the latest human input before dispatching it.
+  if r.turn_id ~= nil or (thinking and answer and answer.live) then
+    if not thinking or not answer or r.turn_id ~= answer.id then
+      return { interrupted = true }
+    end
+    if r.revision ~= #answer.steering then
+      return {
+        steered = true,
+        revision = #answer.steering,
+        steering = answer.steering,
+        submitted = submitted == true or answer.review == true,
+        dialog = Dialog.cursor(p),
+      }
+    end
+  end
+  if cmd == "answer_status" then
+    if
+      not thinking
+      or not answer
+      or answer.id ~= a.turn_id
+      or not phases[a.phase]
+      or not tier_names[a.tier]
+      or type(a.step) ~= "number"
+      or a.step % 1 ~= 0
+      or a.step < answer.step
+      or a.step > 1000
+    then
+      return { active = false }
+    end
+    if r.turn_id and (a.step > 0 or a.phase == "compact") then
+      answer.live = true
+    end
+    answer.phase, answer.tier, answer.step, answer.updated = a.phase, a.tier, a.step, game.tick
+    last_poll = game.tick
+    refresh(p)
+    return { active = true }
+  end
+  if a.turn_id and (not thinking or not answer or a.turn_id ~= answer.id) then
+    return { sent = false }
   end
   if cmd == "text_part" or cmd == "layout_part" then
     local layout = cmd == "layout_part"
@@ -598,11 +745,30 @@ local function dispatch(h, p, r, id, source)
     else
       say(p, a.message, question)
     end
+    if answer and thinking then
+      answer.elapsed = math.floor((game.tick - thinking) / 60)
+      answer.finished = game.tick
+      answer.steering = nil
+      answer.failed = a.record == false
+    end
     thinking, question, incoming = nil, nil, nil
+    refresh(p)
     return { sent = true }
   end
   if cmd == "blueprint_inspect" or cmd == "blueprint_preview" then
     return Blueprints.read(p, a, cmd == "blueprint_preview")
+  end
+  if cmd == "map_pins" then
+    return Pins.list(p, a)
+  end
+  if cmd == "map_pin" then
+    if not question or not thinking then
+      return { error = "no_request" }
+    end
+    return Pins.change(p, a)
+  end
+  if cmd == "turret_scan" then
+    return Blueprints.turret_scan(p, a)
   end
   if cmd == "blueprint_parts" then
     return Blueprints.parts(p, a)
@@ -791,6 +957,9 @@ function M.register(h)
     end)
   end
   add("link", "Connect to the local single-player relay.", link)
+  add("tier", "Switch speed for the next request. Use fast or normal.", function(p, e)
+    action(p, "tier", command(e.parameter or ""))
+  end)
   add("chat", "Open the engineer window.", function(p)
     UI.open(p)
     refresh(p)

@@ -42,7 +42,7 @@ end
 local function params(p, row)
   return { name = row.name, position = row.pos, force = p.force, direction = row.direction }
 end
-function D.submit(p, bp, at, st, project, batch, z)
+function D.submit(p, bp, at, st, project, batch, z, connect)
   local queue, rows, need = {}, {}, {}
   local q
   for _, part in ipairs(bp.entities) do
@@ -80,6 +80,7 @@ function D.submit(p, bp, at, st, project, batch, z)
     need[item] = (need[item] or 0) + n
     if not q or q.total >= batch then
       q = project(p, { x = at.x, y = at.y })
+      q.connect = connect
       q.direct, q.connected, q.failures = true, 0, 0
       queue[#queue + 1] = q
     end
@@ -172,6 +173,6 @@ function D.place(p, row, q, inv, spec, z)
       end
     end
   end
-  return "built"
+  return "built", e
 end
 return D

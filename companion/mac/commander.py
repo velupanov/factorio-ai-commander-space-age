@@ -5,16 +5,27 @@ import fcntl
 import http.client
 import json
 import os
+import queue
 import re
 import socket
 import subprocess
 import sys
+import threading
 import time
 
 from agent import ROOT, Agent
 from conversation import TooLong
 from pairing import PRIVATE, check_address, generate, package, tls_context
-from provider import HOME, ContextExceeded, Model, ProviderError, load, login, logout
+from provider import (
+    HOME,
+    ContextExceeded,
+    InferenceControl,
+    Model,
+    ProviderError,
+    load,
+    login,
+    logout,
+)
 
 MAX_REPLY = 68_000_000
 
@@ -27,10 +38,11 @@ class Tunnel:
     def __init__(self, stream):
         self.stream = stream
         self.session = None
+        self.scope: dict[str, int] = {}
 
     def call(self, cmd, args):
         req = json.dumps(
-            {"cmd": cmd, "args": args, "session": self.session},
+            {"cmd": cmd, "args": args, "session": self.session, **self.scope},
             separators=(",", ":"),
             allow_nan=False,
             ensure_ascii=False,
@@ -75,6 +87,7 @@ class Tunnel:
                         "final": start + 7800 >= len(data),
                         "message": data[start : start + 7800],
                         "through": args.get("through"),
+                        "turn_id": args.get("turn_id"),
                     },
                 )
             return result
@@ -94,12 +107,193 @@ class Tunnel:
         if isinstance(data, dict) and data.get("relink"):
             self.session = None
             raise Unavailable
+        if self.scope and isinstance(data, dict):
+            if data.get("interrupted"):
+                raise CancelledTurn
+            if data.get("steered"):
+                raise Steered(data)
         return data
 
 
 def chat(text):
     # Prevent rich-text links and never split a UTF-8 character.
     return text.replace("[", "(").replace("]", ")")
+
+
+class CancelledTurn(Exception):
+    pass
+
+
+class Steered(Exception):
+    def __init__(self, data):
+        self.data = data
+
+
+class TurnProgress:
+    """One response, including any tool calls and context compaction."""
+
+    def __init__(self, tunnel, event, model):
+        self.tunnel = tunnel
+        self.turn = event["turn_id"]
+        self.model = model
+        self.window = getattr(model, "window", 128000)
+        self.default_window = getattr(model, "default_window", self.window)
+        self.fast = event.get("tier") == "fast"
+        self.tier = "local"
+        self.step = 0
+        self.previous = None
+        self.watch = type(event.get("revision")) is int
+
+    def phase(self, stage, tier=None, *, heartbeat=False):
+        if tier:
+            self.tier = tier
+        state = (stage, self.tier, self.step)
+        if state == self.previous and not heartbeat:
+            return
+        self.previous = state
+        ack = self.tunnel.call(
+            "answer_status", {"turn_id": self.turn, "phase": stage, "tier": self.tier, "step": self.step}
+        )
+        if not ack.get("active"):
+            raise CancelledTurn
+
+    def __call__(self, prompt, data):
+        compact = "summary_tokens" in data
+        if not compact:
+            self.step += 1
+        self.tier = "normal"
+        if self.fast and self.model.fast_supported:
+            self.tier = "requested"
+        self.phase("compact" if compact else "request")
+
+        def update(phase, tier=None):
+            self.phase("compact" if compact else phase, tier)
+
+        if not self.watch:
+            return self.model(prompt, data, fast=self.fast, progress=update)
+        # One thread owns all game I/O. Only inference runs concurrently.
+        # Wake up even if the provider sends no tokens during reasoning.
+        control = InferenceControl()
+        changes: queue.SimpleQueue = queue.SimpleQueue()
+
+        def generate():
+            last = None
+
+            def emit(phase, tier=None):
+                nonlocal last
+                if last != (phase, tier):
+                    changes.put(("phase", (phase, tier)))
+                    last = (phase, tier)
+
+            try:
+                result = self.model(prompt, data, fast=self.fast, progress=emit, control=control)
+                changes.put(("result", result))
+            except Exception as err:  # noqa: BLE001 - re-raise on the game I/O thread
+                changes.put(("error", err))
+
+        worker = threading.Thread(target=generate, daemon=True, name="Commander inference")
+        worker.start()
+        try:
+            while True:
+                try:
+                    kind, value = changes.get(timeout=0.4)
+                except queue.Empty:
+                    assert self.previous is not None
+                    self.phase(self.previous[0], heartbeat=True)
+                    continue
+                if kind == "phase":
+                    update(*value)
+                elif kind == "error":
+                    raise value
+                else:
+                    return value
+        finally:
+            control.cancel()
+            worker.join(timeout=0.15)
+
+    def game(self, name, args):
+        stage = "inspect"
+        if name in ("history", "compact"):
+            stage = "context"
+        elif name in ("propose", "propose_tasks"):
+            stage = "order"
+        elif name in ("blueprint_preview", "circuit_preview", "robot_preview") or name.startswith("preview_"):
+            stage = "design"
+        elif name in ("world", "map_chunks", "map_search", "map_area", "map_pin", "map_pins"):
+            stage = "map"
+        elif name in ("factory_lookup", "factory_floor"):
+            stage = "supplies"
+        elif name in ("turret_scan", "circuit_scan"):
+            stage = "inspect"
+        self.phase(stage)
+        if name == "map_pin":
+            args = {**args, "turn_id": self.turn}
+        return self.tunnel.call(name, args)
+
+
+def handle_turn(tunnel, agent, event, context):
+    turn = event.get("turn_id")
+    model = agent.model
+    progress = TurnProgress(tunnel, event, model) if type(turn) is int and event.get("question") else None
+    while True:
+        record = True
+        if progress and progress.watch:
+            tunnel.scope = {"turn_id": turn, "revision": event["revision"]}
+        try:
+            try:
+                game = tunnel.call
+                if progress:
+                    progress.phase("steering" if event.get("steering") else "context")
+                    if model:
+                        agent.model = progress
+                    game = progress.game
+                reply = agent.turn(event, context, game)
+            except TooLong as err:
+                record = False
+                reply = str(err)
+            except ContextExceeded:
+                record = False
+                reply = "The model rejected this context size. Please split this message."
+            except (
+                ProviderError,
+                http.client.HTTPException,
+                OSError,
+                subprocess.SubprocessError,
+                ValueError,
+                TypeError,
+                KeyError,
+                AttributeError,
+                IndexError,
+            ) as err:
+                record = False
+                print("Request failed", type(err).__name__, flush=True)
+                reply = "Could not complete the request. Check the Mac connection, model sign-in and arguments. Try /fai-ask help."
+            if reply:
+                if not context.get("long_chat") and len(reply.encode()) > 2000:
+                    reply = "Update your Windows mod and relay to 0.5.0 for long answers."
+                args = {"message": chat(reply), "record": record}
+                if type(turn) is int:
+                    args["turn_id"] = turn
+                tunnel.call("reply", args)
+            return
+        except Steered as change:
+            # The save owns the ordered updates. Never replay a rejected tool
+            # or discard successful tool results when replacing a generation.
+            data = change.data
+            if not progress or not progress.watch or data["revision"] <= event["revision"]:
+                raise Unavailable
+            event.update(
+                revision=data["revision"],
+                steering=data["steering"],
+                dialog=data["dialog"],
+                submitted=data["submitted"],
+            )
+            progress.previous = None
+        except CancelledTurn:
+            return
+        finally:
+            agent.model = model
+            tunnel.scope = {}
 
 
 def run_client(tunnel, model, proactive, automatic=False, stop=None):
@@ -115,36 +309,12 @@ def run_client(tunnel, model, proactive, automatic=False, stop=None):
                 tunnel.session = session
                 print("Single-player game linked.", flush=True)
             if poll.get("event"):
-                record = True
-                try:
-                    if automatic and agent.model is None and load(HOME / "account.json").get("refresh_token"):
+                if automatic and agent.model is None and load(HOME / "account.json").get("refresh_token"):
+                    try:
                         agent.model = Model("plan")
-                    reply = agent.turn(poll["event"], poll.get("context", {}), tunnel.call)
-                except Unavailable:
-                    raise
-                except TooLong as err:
-                    record = False
-                    reply = str(err)
-                except ContextExceeded:
-                    record = False
-                    reply = "The model rejected this context size. Please split this message."
-                except (
-                    ProviderError,
-                    http.client.HTTPException,
-                    OSError,
-                    subprocess.SubprocessError,
-                    ValueError,
-                    TypeError,
-                    KeyError,
-                    AttributeError,
-                    IndexError,
-                ) as err:
-                    print("Request failed", type(err).__name__, flush=True)
-                    reply = "Could not complete the request. Check the Mac connection, model sign-in and arguments. Try /fai-ask help."
-                if reply:
-                    if not poll.get("context", {}).get("long_chat") and len(reply.encode()) > 2000:
-                        reply = "Update your Windows mod and relay to 0.5.0 for long answers."
-                    tunnel.call("reply", {"message": chat(reply), "record": record})
+                    except ProviderError:
+                        print("Model unavailable. Continuing in local mode.", flush=True)
+                handle_turn(tunnel, agent, poll["event"], poll.get("context", {}))
             time.sleep(0.75)
         except Unavailable:
             time.sleep(1)

@@ -288,7 +288,7 @@ local function test_circuits(s, c, phase, say)
     local preview = call("blueprint_preview", { blank = true, edits = edits, x = 317, y = 105 })
     assert(preview.draft, api.table_to_json(preview))
     supply(preview)
-    local result = order({ action = "blueprint", op = "direct", edits = edits, x = 317, y = 105 })
+    local result = order({ action = "blueprint", op = "direct", connect = false, edits = edits, x = 317, y = 105 })
     assert(result.started and result.direct, api.table_to_json(result))
     storage.test_phase = "signals_defense"
   elseif phase == "signals_defense" and not o and #storage.companion_blueprints.queue == 0 then
