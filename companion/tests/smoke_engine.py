@@ -57,6 +57,7 @@ with tempfile.TemporaryDirectory(dir=root / "dist") as temp:
         "robot_survey",
         "circuit_work",
         "direct_build",
+        "teammate",
         "turret_routes",
         "map_pins",
     ):
@@ -179,13 +180,14 @@ with tempfile.TemporaryDirectory(dir=root / "dist") as temp:
             "CLEARANCE_REVIEW_OK",
             "STATUS_TIER_OK",
             "STEER_OK",
+            "GOAL_REVIEW_OK",
         )
     ):
         raise SystemExit((run.stdout + run.stderr)[-1800:])
     if "--base-only" in sys.argv:
         assert "Loading mod space-age" not in run.stdout
     print(
-        "COMMANDER_SMOKE_OK STATUS_TIER_OK STEER_OK LONG_CHAT_OK MAP_SEARCH_OK ROUTINE_START_OK CLEARANCE_REVIEW_OK"
+        "COMMANDER_SMOKE_OK STATUS_TIER_OK STEER_OK GOAL_REVIEW_OK LONG_CHAT_OK MAP_SEARCH_OK ROUTINE_START_OK CLEARANCE_REVIEW_OK"
     )
     if robot_only:
         survey = subprocess.run(
@@ -221,13 +223,13 @@ with tempfile.TemporaryDirectory(dir=root / "dist") as temp:
             "--benchmark",
             "/fixture/test.zip",
             "--benchmark-ticks",
-            "18000"
+            "30000"
             if turret_only
             else "12000"
             if circuit_only
             else "56000"
             if robot_only
-            else "34000"
+            else "44000"
             if workshop_only
             else "23500"
             if freight_only
@@ -252,10 +254,11 @@ with tempfile.TemporaryDirectory(dir=root / "dist") as temp:
     if redesign_only:
         checks = []
     elif not field_only:
-        checks += ["TEAMMATE_LINE_OK", "FURNACE_REPAIR_OK"]
+        checks += ["TEAMMATE_LINE_OK", "FURNACE_REPAIR_OK", "LINE_SOURCE_CHOICE_OK", "AUTONOMOUS_WORK_OK"]
     if not field_only:
         checks += [
             "REDESIGN_EXPAND_OK",
+            "DEFER_BLOCKED_TRIP_OK",
             "REDESIGN_BALANCE_OK",
             "REDESIGN_REUSE_OK",
             "REDESIGN_ROLLBACK_OK",
@@ -307,6 +310,10 @@ with tempfile.TemporaryDirectory(dir=root / "dist") as temp:
             "LOCKED_RECIPE_QUEUED_OK",
             "PARTIAL_17_OK",
             "REPAIR_PACK_100_OK",
+            "SHORT_HANDCRAFT_OK",
+            "SHORT_PICKUP_OK",
+            "FAST_CONFIGURED_OK",
+            "BOOTSTRAP_ASSEMBLER_OK",
         ]
     if robot_only:
         checks = [
@@ -338,8 +345,15 @@ with tempfile.TemporaryDirectory(dir=root / "dist") as temp:
             "TURRET_SHARED_OK",
             "TURRET_STALE_OK",
             "TEMP_PIN_EXPIRY_OK",
+            "REVISED_TURRETS_OK",
+            "GOAL_CORRECTION_OK",
+            "RECIPE_MATRIX_OK",
+            "TILE_AND_GHOST_RECIPE_OK",
+            "LIVE_RECIPE_REVIEW_OK",
+            "TRIM_CRAFT_OK",
+            "DISTANT_BUILD_OK",
         ]
-    checks.extend(("SAVED_QUEUE_OK", "GHOST_RELOAD_OK", "PIN_RELOAD_OK"))
+    checks.extend(("GOAL_RELOAD_OK", "SAVED_QUEUE_OK", "GHOST_RELOAD_OK", "PIN_RELOAD_OK"))
     if run.returncode or not all(check in run.stdout for check in checks):
         raise SystemExit(
             "\n".join(

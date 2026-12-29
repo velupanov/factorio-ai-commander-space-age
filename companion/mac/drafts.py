@@ -78,8 +78,10 @@ def validate(a, b, preview):
             check(set(e) == {"id", "omit"} and e["omit"] is True and integer(e.get("id")))
         elif "add" in e:
             check(
-                changes - {"key", "belt_end"} == {"add", "x", "y"} and all(number(e[k]) for k in ("x", "y"))
+                changes - {"key", "belt_end", "quality"} == {"add", "x", "y"}
+                and all(number(e[k]) for k in ("x", "y"))
             )
+            check("quality" not in e or circuits_ok and part(e["quality"]))
             check("key" not in e or circuits_ok and circuits.key(e["key"]))
             check("belt_end" not in e or circuits_ok and e["belt_end"] in ("input", "output"))
         else:
@@ -177,6 +179,16 @@ def read(name, args, game, b):
             in (
                 "blueprint",
                 "draft_edit",
+                "draft_grid",
+                "no_ghost_type",
+                "platform_hub",
+                "quality_unknown",
+                "direct_part",
+                "recipe_fixed",
+                "recipe_rejected",
+                "recipe_unknown",
+                "recipe_machine",
+                "recipe_stock",
                 "draft_changed",
                 "draft_site",
                 "blueprint_size",
@@ -224,13 +236,13 @@ def read(name, args, game, b):
         if not isinstance(r, dict) or not part(r.get("name")):
             continue
         row = numbers(r, ("id", "x", "y", "direction", "pickup", "drop", "forward"))
-        row.update({k: r[k] for k in ("name", "recipe") if part(r.get(k))})
+        row.update({k: r[k] for k in ("name", "recipe", "quality") if part(r.get(k))})
         if b.get("circuits"):
             row.update(numbers(r, ("width", "height", "reach", "count")))
             row.update(circuits.read_logic(r.get("logic")))
             if "ports" in r:
                 row["ports"] = circuits.read_ports(r["ports"])
-            for k in ("managed", "locked", "direct"):
+            for k in ("managed", "locked", "direct", "ghost"):
                 if type(r.get(k)) is bool:
                     row[k] = r[k]
             if part(r.get("item")):

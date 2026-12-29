@@ -126,6 +126,10 @@ func TestLongGameMessage(t *testing.T) {
 func TestMapTimeout(t *testing.T) {
 	normal := 650 * time.Millisecond
 	if firstReplyTimeout([]byte(`{"cmd":"map_search"}`), normal) != 15*time.Second ||
+		firstReplyTimeout([]byte(`{"cmd":"goal_plan"}`), normal) != 15*time.Second ||
+		firstReplyTimeout([]byte(`{"cmd":"task_targets"}`), normal) != 15*time.Second ||
+		firstReplyTimeout([]byte(`{"cmd":"revise_task"}`), normal) != 15*time.Second ||
+		firstReplyTimeout([]byte(`{"cmd":"recipe_catalog"}`), normal) != 15*time.Second ||
 		firstReplyTimeout([]byte(`{"cmd":"turret_scan"}`), normal) != 15*time.Second ||
 		firstReplyTimeout([]byte(`{"cmd":"map_pin"}`), normal) != 15*time.Second ||
 		firstReplyTimeout([]byte(`{"cmd":"map_pins"}`), normal) != 15*time.Second ||

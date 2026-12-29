@@ -129,6 +129,62 @@ class Steered(Exception):
         self.data = data
 
 
+TOOL_CHARS = 120
+TOOL_ROWS = 6
+
+
+def excerpt(data):
+    # Only tool arguments and projected results. Do not copy model context,
+    # transport envelopes or arbitrary large layouts to the game.
+    hidden = {
+        "token",
+        "secret",
+        "password",
+        "api_key",
+        "authorization",
+        "session",
+        "history",
+        "summary",
+        "metadata",
+        "reasoning",
+        "encrypted_content",
+        "cookie",
+        "instructions",
+        "dialog",
+        "prompt",
+        "player",
+        "question",
+        "steering",
+    }
+
+    def small(v, depth):
+        if depth > 7:
+            return "…"
+        if isinstance(v, dict):
+            return {
+                k: ("[redacted]" if k.lower() in hidden else small(value, depth + 1))
+                for i, (k, value) in enumerate(v.items())
+                if i < 32
+            }
+        if isinstance(v, list):
+            return [small(value, depth + 1) for value in v[:24]]
+        if isinstance(v, str):
+            return v[: TOOL_CHARS + 1]
+        return v
+
+    raw = json.dumps(small(data, 0), ensure_ascii=False, separators=(",", ":"))
+    return chat(raw if len(raw) <= TOOL_CHARS else raw[: TOOL_CHARS - 1] + "…")
+
+
+class ModelProgress:
+    def __init__(self, callback, summaries):
+        self.callback = callback
+        self.summaries = summaries
+
+    def __call__(self, phase, value=None):
+        self.callback(phase, value)
+
+
 class TurnProgress:
     """One response, including any tool calls and context compaction."""
 
@@ -143,17 +199,33 @@ class TurnProgress:
         self.step = 0
         self.previous = None
         self.watch = type(event.get("revision")) is int
+        self.details = event.get("activity_details") is True
+        self.summary = ""
+        self.tools: list[dict] = []
+        self.dirty = False
+
+    def tool_status(self, name, args, result=None):
+        if not self.details or not re.fullmatch(r"[a-z][a-z0-9_]{0,62}", name):
+            return
+        if result is None:
+            self.tools = self.tools[-(TOOL_ROWS - 1) :] + [{"name": name, "input": excerpt(args)}]
+        elif self.tools and self.tools[-1]["name"] == name:
+            self.tools[-1] = {**self.tools[-1], "output": excerpt(result)}
+        self.dirty = True
+        self.phase("order" if name.startswith("propose_") or name == "revise_task" else "inspect")
 
     def phase(self, stage, tier=None, *, heartbeat=False):
         if tier:
             self.tier = tier
         state = (stage, self.tier, self.step)
-        if state == self.previous and not heartbeat:
+        if state == self.previous and not heartbeat and not self.dirty:
             return
         self.previous = state
-        ack = self.tunnel.call(
-            "answer_status", {"turn_id": self.turn, "phase": stage, "tier": self.tier, "step": self.step}
-        )
+        status = {"turn_id": self.turn, "phase": stage, "tier": self.tier, "step": self.step}
+        if self.details and self.dirty:
+            status.update(summary=self.summary, tools=list(self.tools))
+            self.dirty = False
+        ack = self.tunnel.call("answer_status", status)
         if not ack.get("active"):
             raise CancelledTurn
 
@@ -161,16 +233,27 @@ class TurnProgress:
         compact = "summary_tokens" in data
         if not compact:
             self.step += 1
+            if self.summary:
+                self.summary = ""
+                self.dirty = True
         self.tier = "normal"
         if self.fast and self.model.fast_supported:
             self.tier = "requested"
         self.phase("compact" if compact else "request")
 
         def update(phase, tier=None):
+            if phase == "summary":
+                if self.details and not compact and isinstance(tier, str):
+                    self.summary = chat(" ".join(tier.split())[:600])
+                    self.dirty = True
+                    self.phase("reasoning")
+                return
             self.phase("compact" if compact else phase, tier)
 
         if not self.watch:
-            return self.model(prompt, data, fast=self.fast, progress=update)
+            return self.model(
+                prompt, data, fast=self.fast, progress=ModelProgress(update, self.details and not compact)
+            )
         # One thread owns all game I/O. Only inference runs concurrently.
         # Wake up even if the provider sends no tokens during reasoning.
         control = InferenceControl()
@@ -186,7 +269,13 @@ class TurnProgress:
                     last = (phase, tier)
 
             try:
-                result = self.model(prompt, data, fast=self.fast, progress=emit, control=control)
+                result = self.model(
+                    prompt,
+                    data,
+                    fast=self.fast,
+                    progress=ModelProgress(emit, self.details and not compact),
+                    control=control,
+                )
                 changes.put(("result", result))
             except Exception as err:  # noqa: BLE001 - re-raise on the game I/O thread
                 changes.put(("error", err))
@@ -215,7 +304,7 @@ class TurnProgress:
         stage = "inspect"
         if name in ("history", "compact"):
             stage = "context"
-        elif name in ("propose", "propose_tasks"):
+        elif name in ("propose", "propose_tasks", "revise_task"):
             stage = "order"
         elif name in ("blueprint_preview", "circuit_preview", "robot_preview") or name.startswith("preview_"):
             stage = "design"
@@ -234,7 +323,11 @@ class TurnProgress:
 def handle_turn(tunnel, agent, event, context):
     turn = event.get("turn_id")
     model = agent.model
-    progress = TurnProgress(tunnel, event, model) if type(turn) is int and event.get("question") else None
+    progress = (
+        TurnProgress(tunnel, {**event, "activity_details": context.get("activity_details")}, model)
+        if type(turn) is int and event.get("question")
+        else None
+    )
     while True:
         record = True
         if progress and progress.watch:
@@ -288,7 +381,12 @@ def handle_turn(tunnel, agent, event, context):
                 dialog=data["dialog"],
                 submitted=data["submitted"],
             )
+            if "goal" in data:
+                context["goal"] = data["goal"]
             progress.previous = None
+            progress.tools = []
+            progress.summary = ""
+            progress.dirty = progress.details
         except CancelledTurn:
             return
         finally:

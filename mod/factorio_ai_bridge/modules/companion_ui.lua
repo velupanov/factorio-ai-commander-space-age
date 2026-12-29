@@ -149,6 +149,41 @@ local function show_activity(w, job)
   card.up_next.visible = job.path ~= ""
 end
 
+-- Transient response details are separate from the save-backed chat log.
+-- Reapply limits here so even an older relay cannot expand the panel.
+local function plain(s, max)
+  if type(s) ~= "string" then
+    return ""
+  end
+  local t = {}
+  for ch in s:gmatch("[^\128-\191][\128-\191]*") do
+    if #t >= max then
+      t[max] = "…"
+      break
+    end
+    t[#t + 1] = ch
+  end
+  return (table.concat(t):gsub("%[", "("):gsub("%]", ")"):gsub("%c", " "))
+end
+
+function UI.details(a)
+  local lines = {}
+  local brief = plain(a.summary, 600)
+  if brief ~= "" then
+    lines[1] = "Summary   " .. brief
+  end
+  if type(a.tools) == "table" then
+    for i = #a.tools, math.max(1, #a.tools - 5), -1 do
+      local tool = a.tools[i]
+      if type(tool) == "table" and type(tool.name) == "string" and tool.name:match("^[a-z][a-z0-9_]*$") then
+        local text = plain(tool.name, 63) .. "   " .. plain(tool.input, 120)
+        lines[#lines + 1] = text .. "\n  →  " .. (tool.output and plain(tool.output, 120) or "Running…")
+      end
+    end
+  end
+  return table.concat(lines, "\n")
+end
+
 function UI.refresh(p, state)
   if not p.gui then
     return
@@ -161,13 +196,26 @@ function UI.refresh(p, state)
     return
   end
   -- Recreate older serialized windows and preserve an unsent draft.
-  if not w.activity or not w.navigation or not w.response then
+  if not w.activity or not w.navigation or not w.response or not w.details or not w.objective then
     UI.open(p)
     w = window(p)
   end
   w.status.caption = state.status
+  w.objective.visible = state.headline ~= nil
+  w.objective.caption = state.headline and (plain(state.headline, 48) .. "\n" .. plain(state.step, 48)) or ""
+  w.objective.tooltip = state.plan or ""
   w.response.phase.caption = state.response or "Ready"
   w.response.phase.style.font_color = state.busy and { 0.4, 0.9, 1 } or { 0.74, 0.82, 0.85 }
+  local toggle = w.response.fai_chat_details
+  local text = state.busy and state.details or ""
+  local expanded = not (storage.companion_collapsed and storage.companion_collapsed[p.index])
+  toggle.visible = state.busy
+  toggle.caption = expanded and "Hide" or "Details"
+  w.details.visible = expanded and text ~= ""
+  if w.details.body.caption ~= text then
+    w.details.body.caption = text
+    w.details.scroll_to_top()
+  end
   local speed = w.response.fai_chat_tier
   speed.caption = state.tier == "fast" and "Fast" or "Normal"
   speed.style.font_color = state.tier == "fast" and { 0.6, 0.23, 0 } or { 0.08, 0.12, 0.14 }
@@ -175,9 +223,15 @@ function UI.refresh(p, state)
   local screen = math.floor(p.display_resolution.height / p.display_scale)
   local space = screen
     - 335
+    - (state.headline and 52 or 0)
     - (w.fai_chat_long.visible and 94 or 0)
     - (state.work and 140 or 0)
     - (state.pending and 65 or 0)
+  local detail_height = math.max(46, math.min(156, space - 92))
+  w.details.style.height = detail_height
+  if w.details.visible then
+    space = space - detail_height - 5
+  end
   w.messages.style.height = math.max(76, math.min(330, space))
   w.actions.visible = state.pending ~= nil
   w.review.visible = state.pending ~= nil
@@ -196,7 +250,7 @@ function UI.open(p)
   end
   local w = window(p)
   local draft
-  if w and (not w.activity or not w.navigation or not w.response) then
+  if w and (not w.activity or not w.navigation or not w.response or not w.details or not w.objective) then
     draft = input(w).text
     w.destroy()
     w = nil
@@ -217,12 +271,20 @@ function UI.open(p)
     button(title, "newer", "Newer", "Next messages")
     button(title, "close", "Close", "Keep working in the background")
     w.add({ type = "label", name = "status", caption = "Ready" }).style.font_color = { 0.65, 0.85, 0.65 }
+    local objective = wrap(w, "objective", width - 40)
+    objective.style.maximal_height = 46
+    objective.style.font_color = { 1, 0.82, 0.44 }
+    objective.visible = false
     local response = w.add({ type = "flow", direction = "horizontal", name = "response" })
     response.style.horizontally_stretchable = true
     local phase = response.add({ type = "label", name = "phase", caption = "Ready" })
     phase.style.horizontally_stretchable = true
     phase.style.font = "default-bold"
-    phase.style.maximal_width = width - 138
+    phase.style.maximal_width = width - 218
+    local details =
+      button(response, "details", "Hide", "Show or hide model summaries and tool previews while waiting.")
+    details.style.width = 76
+    details.visible = false
     local speed = button(
       response,
       "tier",
@@ -230,6 +292,16 @@ function UI.open(p)
       "Switch Normal / Fast on the next request. Fast uses more allowance. Reasoning stays the same."
     )
     speed.style.width = 88
+    local pane = w.add({
+      type = "scroll-pane",
+      name = "details",
+      horizontal_scroll_policy = "never",
+      vertical_scroll_policy = "auto",
+    })
+    pane.style.horizontally_stretchable = true
+    pane.visible = false
+    local body = wrap(pane, "body", width - 65)
+    body.style.font_color = { 0.78, 0.84, 0.89 }
     activity(w, width)
     local pane = w.add({
       type = "scroll-pane",
@@ -298,6 +370,9 @@ function UI.handle(p, e, action)
     end
   elseif w and (id == "older" or id == "newer") then
     draw(p, w.navigation.tags.ending + (id == "older" and -PAGE or PAGE))
+  elseif w and id == "details" then
+    storage.companion_collapsed = storage.companion_collapsed or {}
+    storage.companion_collapsed[p.index] = not storage.companion_collapsed[p.index]
   elseif w and id == "expand" then
     local old = input(w)
     w.fai_chat_long.visible = not w.fai_chat_long.visible

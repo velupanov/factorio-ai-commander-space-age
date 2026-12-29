@@ -2,6 +2,7 @@
 -- direct hand loading. Only pack the exact temporary machines from this job.
 local S = require("modules.materials")
 local A = require("modules.agent_controller")
+local Q = require("modules.sourcing")
 local Power = require("modules.line_routes")
 local Factory = require("modules.factory_state")
 local Scanner = require("modules.scanner")
@@ -80,6 +81,7 @@ local function layout(p, c, name)
   table.sort(poles, function(a, b)
     return util.dist(a.position, c.position) < util.dist(b.position, c.position)
   end)
+  local best
   for i = 1, math.min(24, #poles) do
     local e = poles[i]
     if Power.powered(e) and not e.to_be_deconstructed() then
@@ -94,6 +96,9 @@ local function layout(p, c, name)
           and available(p, pos, name, protected)
         then
           spots[#spots + 1] = pos
+          if not best or #spots > #best.sites then
+            best = { sites = spots, pole = e }
+          end
           if #spots == 3 then
             return { sites = spots, pole = e }
           end
@@ -101,25 +106,18 @@ local function layout(p, c, name)
       end
     end
   end
-end
-local function duration(p, plan)
-  local total = 0
-  for _, task in ipairs(plan.crafts) do
-    total = total + p.force.recipes[task.recipe].energy * task.count
-  end
-  return total
+  return best
 end
 local function eligible(p, task, name)
   if
     task.fixed
-    or (task.count < 3 and not task.assembly_only)
     or task.recipe:find("assembling-machine", 1, true)
     or task.recipe:find("speed-module", 1, true)
   then
     return
   end
   local r = S.recipe(p.force, task.recipe, name)
-  return r and (task.assembly_only or r.energy * task.count >= 30) and r
+  return r and (task.assembly_only or r.energy * task.count >= 5) and r
 end
 function W.consider(p, c, o, plan, say)
   if
@@ -133,9 +131,6 @@ function W.consider(p, c, o, plan, say)
     or storage.config.auto_craft == false
     or o.tools
   then
-    return plan
-  end
-  if o.assessed and not o.project then
     return plan
   end
   if plan.searching then
@@ -161,16 +156,26 @@ function W.consider(p, c, o, plan, say)
     end
     plan = expanded
   end
-  local longest = 0
+  local worth = required
   for _, task in ipairs(plan.crafts) do
     if eligible(p, task, machines[3]) then
-      longest = math.max(longest, p.force.recipes[task.recipe].energy * task.count)
+      worth = true
     end
   end
-  if longest == 0 then
+  -- A distant pickup can also lose to a workshop when making a long batch.
+  for name, seconds in pairs(plan.compare) do
+    local r, yield = S.recipe(p.force, name, machines[3])
+    if
+      r
+      and seconds > 5
+      and r.energy * math.ceil(((plan.pickup[name] or 0) + (plan.producing[name] or 0)) / yield) >= 5
+    then
+      worth = true
+    end
+  end
+  if not worth then
     return original
   end
-  o.assessed = not required
   local place = layout(p, c, machines[3])
   if not place then
     return original
@@ -179,56 +184,75 @@ function W.consider(p, c, o, plan, say)
   local function have(n)
     return (resources.engineer[n] or 0) + (resources.chests[n] or 0)
   end
-  local best, cost = original, required and math.huge or longest
-  local base = duration(p, plan)
-  local function try(name, mod, n)
-    local goals = { [name] = 3 }
+  local best, cost = original, required and math.huge or original.eta
+  local travel = Q.trip(c, o.center, place.pole.position)
+  local function try(name, size, mod, n)
+    local goals = { [name] = size }
     if mod then
       goals[mod] = n
     end
-    o.tools, o.portable_machine = goals, name
-    local ok, trial = pcall(S.plan, p, c, o)
-    o.tools, o.portable_machine = nil, nil
-    if not ok or next(trial.missing) or trial.searching then
+    local effect = mod and prototypes.item[mod].module_effects.speed or 0
+    local rate = prototypes.entity[name].get_crafting_speed("normal") * (1 + effect * n / size)
+    local setup = travel + 1.5 + size * 1.25
+    if setup >= cost or (not required and rate * size <= c.crafting_speed) then
       return
     end
-    local effect = mod and prototypes.item[mod].module_effects.speed or 0
-    local rate = prototypes.entity[name].get_crafting_speed("normal") * (3 + effect * n)
-    local estimated = longest / rate
-      + math.max(0, duration(p, trial) - base)
-      + util.dist(c.position, place.pole.position) / 8
-      + 5
-    if estimated < cost then
-      cost, best = estimated, trial
-      o.portable = { name = name, mod = mod, amount = n, goals = goals, place = place }
+    o.tools, o.portable_machine, o.portable_rate, o.portable_size = goals, name, rate, size
+    local ok, trial = pcall(S.plan, p, c, o)
+    o.tools, o.portable_machine, o.portable_rate, o.portable_size = nil, nil, nil, nil
+    if not ok or next(trial.missing) or trial.searching or trial.locked then
+      return
+    end
+    local usable = false
+    for _, task in ipairs(trial.crafts) do
+      if
+        eligible(p, task, name)
+        and (task.assembly_only or math.ceil(task.count / size) / rate < task.count / c.crafting_speed)
+      then
+        usable = true
+      end
+    end
+    if usable and trial.eta + setup < cost then
+      cost, best = trial.eta + setup, trial
+      o.portable = { name = name, size = size, rate = rate, mod = mod, amount = n, goals = goals, place = place }
     end
   end
   for _, name in ipairs(machines) do
-    if have(name) >= 3 or (name ~= machines[1] and enabled(p, name)) then
-      try(name, nil, 0)
-      local slots = 3 * (prototypes.entity[name].module_inventory_size or 0)
-      if slots > 0 then
-        for _, mod in ipairs(modules) do
-          local n = math.min(slots, have(mod))
-          if n > 0 then
-            try(name, mod, n)
+    for size = math.min(3, #place.sites), 1, -1 do
+      if have(name) >= size or (name ~= machines[1] and enabled(p, name)) then
+        try(name, size, nil, 0)
+        local slots = size * (prototypes.entity[name].module_inventory_size or 0)
+        if slots > 0 then
+          for _, mod in ipairs(modules) do
+            local n = math.min(slots, have(mod))
+            if n > 0 then
+              try(name, size, mod, n)
+            end
           end
-        end
-        if enabled(p, "speed-module") and have("speed-module") < slots then
-          try(name, "speed-module", slots)
+          if enabled(p, "speed-module") and have("speed-module") < slots then
+            try(name, size, "speed-module", slots)
+          end
         end
       end
     end
   end
   if o.portable then
-    o.tools, o.portable_machine = o.portable.goals, o.portable.name
-    say(("Portable workshop for a long batch. Get %s and run three assemblers together."):format(S.list(o.tools)))
+    local k = o.portable
+    o.tools, o.portable_machine, o.portable_rate, o.portable_size = k.goals, k.name, k.rate, k.size
+    say(("Portable workshop. Get %s and run %d assembler(s)."):format(S.list(o.tools), k.size))
   end
   return best
 end
 function W.start(p, c, o, task, say)
   local kit = o.portable
   if not kit or not eligible(p, task, kit.name) then
+    return
+  end
+  if
+    not task.assembly_only
+    and kit.rate
+    and math.ceil(task.count / kit.size) / kit.rate >= task.count / c.crafting_speed
+  then
     return
   end
   for item, n in pairs(o.tools) do
@@ -252,7 +276,7 @@ function W.start(p, c, o, task, say)
     machines = {},
   }
   o.bench, o.stage = w, "deploying"
-  say(("Setting up three %s for %d runs of %s."):format(kit.name, w.units, w.recipe))
+  say(("Setting up %d %s for %d runs of %s."):format(kit.size or 3, kit.name, w.units, w.recipe))
   return true
 end
 local function walk(c, pos)
@@ -323,7 +347,8 @@ local function deploy(p, c, w, i)
   if not e.valid or not e.get_recipe() or e.get_recipe().name ~= w.recipe then
     return
   end
-  local mods = math.floor((kit.amount + 3 - i) / 3)
+  local size = kit.size or 3
+  local mods = math.floor((kit.amount + size - i) / size)
   if mods > 0 and S.transfer(inv, e.get_module_inventory(), kit.mod, mods) ~= mods then
     return
   end
@@ -332,6 +357,7 @@ local function deploy(p, c, w, i)
   return true
 end
 local function abandon(o, say, why)
+  o.portable_rate, o.portable_size = nil, nil
   o.bench, o.tools, o.portable, o.portable_machine, o.stage = nil, nil, nil, nil, "preparing"
   say(why)
 end
@@ -351,7 +377,7 @@ function W.step(p, c, o, say)
       end
       return "Workshop site changed. Placed machines remain on site."
     end
-    if i == 3 then
+    if i == (kit.size or 3) then
       o.stage, w.progress = "parallel", game.tick
     end
     return
@@ -391,7 +417,7 @@ function W.step(p, c, o, say)
       end
     end
     o.assessed = nil
-    abandon(o, say, "Packed the three assemblers and their modules. Rechecking the remaining orders.")
+    abandon(o, say, "Packed the workshop and modules. Rechecking the remaining orders.")
     return
   end
   local pending = false
@@ -416,7 +442,7 @@ function W.step(p, c, o, say)
         w.progress = game.tick
         return
       end
-      local n = math.min(10, math.ceil(w.remaining / (4 - i)))
+      local n = math.min(10, math.ceil(w.remaining / ((kit.size or 3) + 1 - i)))
       for _, ing in ipairs(r.ingredients) do
         n = math.min(
           n,

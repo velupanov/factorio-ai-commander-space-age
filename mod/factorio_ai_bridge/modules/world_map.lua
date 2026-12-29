@@ -152,6 +152,7 @@ end
 local function describe(e, recipe, state)
   local row = {
     name = e.name,
+    id = e.unit_number,
     type = e.type,
     x = e.position.x,
     y = e.position.y,
@@ -203,11 +204,13 @@ function tools.ghost_search(p, a)
   local out = { surface = s.index, total = 0, tracked = 0, tiles = 0, by_name = {}, need = {}, rows = {} }
   for _, g in pairs(s.find_entities_filtered(query)) do
     local name = g.ghost_name
+    local inner = g.type == "entity-ghost" and g.ghost_type
+    local recipe = inner == "assembling-machine" and g.get_recipe()
     if
       (not a.name or a.name == name or a.name == g.type)
       and (not a.type or a.type == g.type)
       and (not a.status or a.status == "ghost")
-      and not a.recipe
+      and (not a.recipe or recipe and recipe.name == a.recipe)
     then
       local tile = g.type == "tile-ghost"
       local tracked = st and st.seen[g.unit_number] or false
@@ -219,20 +222,25 @@ function tools.ghost_search(p, a)
         out.tiles = out.tiles + 1
       end
       add(out.by_name, name)
-      local item, count = util.item_to_place(name)
-      if item and not tile and g.quality.name == "normal" then
+      local part = (g.ghost_prototype.items_to_place_this or {})[1]
+      local item, count = part and part.name, part and (part.count or 1)
+      if item then
         out.need[item] = (out.need[item] or 0) + count
       end
       if out.total > skip and #out.rows < 80 then
         out.rows[#out.rows + 1] = {
           name = name,
+          id = g.unit_number,
+          item = item,
+          count = count,
+          recipe = recipe and recipe.name or nil,
           type = g.type,
           x = g.position.x,
           y = g.position.y,
           quality = not tile and g.quality.name or nil,
           status = "ghost",
           tracked = tracked,
-          ready = not tile and g.is_registered_for_construction() or false,
+          ready = g.is_registered_for_construction(),
         }
       end
     end

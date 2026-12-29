@@ -38,6 +38,10 @@ class ProviderError(Exception):
     """Messages are local diagnostics only. Never include requests, tokens or response bodies."""
 
 
+class SummaryRejected(ProviderError):
+    """The selected model explicitly rejected the optional summary parameter."""
+
+
 class TierRejected(ProviderError):
     """Explicit parameter rejection before generation began."""
 
@@ -118,6 +122,11 @@ def request(url, token=None, body=None, form=False, control=None):
                         error = json.loads(raw)["error"]
                     except (ValueError, TypeError, KeyError):
                         error = None
+                    if isinstance(error, dict) and error.get("param") in (
+                        "reasoning.summary",
+                        "reasoning_summary",
+                    ):
+                        raise SummaryRejected("Summaries unsupported.")
                     if isinstance(error, dict) and error.get("param") == "service_tier":
                         raise TierRejected("Requested service tier unavailable.")
             raise ProviderError(f"Provider returned HTTP {res.status}.")
@@ -317,7 +326,54 @@ def actual_tier(response):
     return None
 
 
-def streamed(res, progress=None):
+SUMMARY_CHARS = 600
+
+
+def streamed(res, progress=None, summaries=False):
+    # Only public summary_text fields, never reasoning_text, encrypted
+    # content, output_text, arbitrary event data or the compaction memo.
+    parts: dict[tuple[int, int], str] = {}
+    shown = ""
+    stamp = 0.0
+
+    def summary(event, kind):
+        nonlocal stamp, shown
+
+        def put(index, value, append=False):
+            if isinstance(value, str) and (index in parts or len(parts) < 24):
+                prefix = parts.get(index, "") if append else ""
+                parts[index] = (prefix + value[:SUMMARY_CHARS])[:SUMMARY_CHARS]
+
+        def item_summary(index, item):
+            if isinstance(item, dict) and item.get("type") == "reasoning":
+                for i, part in enumerate(item.get("summary") or []):
+                    if isinstance(part, dict) and part.get("type") == "summary_text":
+                        put((index, i), part.get("text"))
+
+        key = (event.get("output_index", 0), event.get("summary_index", 0))
+        if kind == "response.reasoning_summary_text.delta":
+            put(key, event.get("delta"), True)
+        elif kind == "response.reasoning_summary_text.done":
+            put(key, event.get("text"))
+        elif kind == "response.reasoning_summary_part.done":
+            part = event.get("part") or {}
+            if part.get("type") == "summary_text":
+                put(key, part.get("text"))
+        elif kind == "response.output_item.done":
+            item_summary(key[0], event.get("item"))
+        elif kind == "response.completed":
+            for i, item in enumerate((event.get("response") or {}).get("output") or []):
+                item_summary(i, item)
+        else:
+            return
+        now = time.monotonic()
+        if kind.endswith(".delta") and now - stamp < 0.35:
+            return
+        visible = " ".join(parts[k] for k in sorted(parts))[:SUMMARY_CHARS].strip()
+        if visible and shown != visible:
+            progress("summary", visible)
+            stamp, shown = now, visible
+
     text: list[str] = []
     size = 0
     while line := res.readline(LIMIT):
@@ -332,7 +388,8 @@ def streamed(res, progress=None):
         event = json.loads(data)
         kind = event["type"]
         if progress:
-            # No streamed text, reasoning or provider metadata crosses into the game.
+            if summaries:
+                summary(event, kind)
             if kind.startswith(("response.reasoning.", "response.reasoning_")) or (
                 kind == "response.output_item.added" and event.get("item", {}).get("type") == "reasoning"
             ):
@@ -358,6 +415,7 @@ class Model:
     def __init__(self, backend, name=None):
         self.backend = backend
         self.name = name or ASTRA
+        self.allow_summary = backend == "plan"
         self.fast_supported = backend == "api"
         self.effort = "high" if self.name == ASTRA else None
         self.window = 922000 if self.name == ASTRA else 128000
@@ -410,10 +468,20 @@ class Model:
                 "input": turns,
                 **tier,
             }
-            if self.effort:
-                body["reasoning"] = {"effort": self.effort}
-            with request(API + "/responses", token=plan_token(), body=body, **options) as res:
-                return json.loads(streamed(res, progress))
+            summaries = self.allow_summary and getattr(progress, "summaries", False) is True
+            if self.effort or summaries:
+                body["reasoning"] = {
+                    **({"effort": self.effort} if self.effort else {}),
+                    **({"summary": "auto"} if summaries else {}),
+                }
+            try:
+                with request(API + "/responses", token=plan_token(), body=body, **options) as res:
+                    return json.loads(streamed(res, progress, summaries))
+            except SummaryRejected:
+                if not summaries:
+                    raise
+                self.allow_summary = False
+                return self._generate(instructions, turns, tier, progress, control)
         payload = {
             "model": self.name,
             "store": False,

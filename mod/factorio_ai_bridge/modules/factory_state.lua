@@ -52,12 +52,14 @@ end
 
 local function describe(e, group)
   local recipe
-  local items = {}
+  local items, special = {}, {}
   local function read(inv)
     if inv then
       for _, stack in pairs(inv.get_contents()) do
         if not stack.quality or stack.quality == "normal" then
           items[stack.name] = (items[stack.name] or 0) + stack.count
+        elseif group ~= "belts" then
+          special[stack.name .. "/" .. stack.quality] = true
         end
       end
     end
@@ -84,7 +86,7 @@ local function describe(e, group)
     end
     read(e.get_output_inventory())
   end
-  return items, recipe
+  return items, recipe, special
 end
 
 local function scan(p, group, zones)
@@ -108,7 +110,7 @@ local function observe(t, e, group)
   if not e.valid or F.protected(e, t.zones) then
     return
   end
-  local contents, recipe = describe(e, group)
+  local contents, recipe, special = describe(e, group)
   t.count = t.count + 1
   if recipe then
     t.recipes[recipe] = (t.recipes[recipe] or 0) + 1
@@ -123,6 +125,11 @@ local function observe(t, e, group)
   end
   if not F.allowed(e) then
     return
+  end
+  for key in pairs(special) do
+    local list = t.by_item[key] or {}
+    list[#list + 1] = e
+    t.by_item[key] = list
   end
   for name, n in pairs(contents) do
     t.totals[name] = (t.totals[name] or 0) + n
@@ -342,7 +349,7 @@ function F.lookup(player, a)
       local list = indexed and (data.by_item[a.item] or {}) or data.entries
       for _, e in ipairs(list) do
         if e.valid and F.ours(e, p.force) and e.surface == p.surface and not F.protected(e, zones) then
-          local contents, recipe = describe(e, group)
+          local contents, recipe, special = describe(e, group)
           if
             (a.kind ~= "production" or recipe)
             and (not a.item or (a.kind ~= "production" and contents[a.item]) or recipe == a.item)

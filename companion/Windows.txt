@@ -10,7 +10,7 @@ key for your connection to the Mac. They do not contain a model API key.
    Keep the Mac awake with Commander running. The destination is in pair\mac.txt
    (TCP 28443 by default). Tailscale is optional for a separate VPN pairing.
 3. Press Win+R, enter %APPDATA%\Factorio\mods and copy just the inner
-   factorio_ai_bridge_0.12.0.zip there. Leave that zip compressed. For portable
+   factorio_ai_bridge_0.13.0.zip there. Leave that zip compressed. For portable
    Factorio use its own mods folder. Disable other copies of AI Bridge.
 4. In Steam, open Factorio > Properties > General > Launch Options. Add
    --enable-lua-udp 27200
@@ -43,6 +43,25 @@ message. Buttons, local status messages and prototype names stay in English.
 For example, try "Построй линию электронных схем. Подведи ленты и питание."
 Russian shortcuts include следуй за мной, одобряю, отмена, стоп and очистить.
 
+Goals and steps
+   Try "Цель — укрепить север. Сначала сделай стены, потом поставь пять
+   лазерных турелей и проверь питание. Начинай." A linked model can save a
+   goal of up to 24 steps. Hover over the current step to see the full plan.
+   goal / цель                      Show the saved plan
+   pause goal / пауза цели          Pause new steps. Accepted jobs can finish.
+   resume goal / продолжи цель      Check and continue the current step
+   clear goal / сбросить цель       Forget the plan. Accepted jobs can finish.
+   Stop also halts work. Clearing chat keeps the goal. Relink after loading.
+   Automatic checks use model allowance. After four checks without advancing,
+   the plan pauses. Work continues on the same surface while linked and
+   unpaused. Changes to existing machines and removal still need approval.
+
+Change a quantity
+   Use tasks for the IDs. Type "хватит 5 турелей" or "limit #7 5 laser-turret".
+   With two already placed, three more remain. Finished buildings stay.
+   You can also adjust crafting, gathering and delivery. A paid batch can
+   finish. Robots can still build any released ghosts.
+
 Steer a reply
    Send a correction while the model is working. The status shows Updating
    request. For example, send "Поставь лазерные турели" and then "Только
@@ -55,7 +74,9 @@ Steer a reply
 Response status and speed
    A separate line shows the current reply stage, model call and elapsed game
    time. Reasoning appears when the provider signals that stage. The game
-   receives no private reasoning text. Local commands use the Local label.
+   receives no private reasoning text. Hide and Details toggle the temporary
+   panel with up to six tools and 120 characters each of input and output.
+   ChatGPT may also provide a public summary. The panel clears on reply.
    Click Normal or Fast in Engineer, type tier fast or tier normal in chat,
    or use /fai-tier fast or /fai-tier normal in the console. /fai-tier alone
    toggles the setting for future requests in this save. Normal is the default.
@@ -148,10 +169,10 @@ Autonomous work
 
    For builds, optimize uses construction robots if one network covers
    the entire job and has the parts. Otherwise the engineer walks to
-   storage, machine outputs and belts. Connected lines and optimization
-   never handcraft parts. When needed, the plan can add one powered parts
-   assembler. Provide a real starting assembling-machine-1 and the requested
-   raw materials. The engineer loads the recipes, collects the parts and
+   storage, machine outputs and belts. For lines and repairs he estimates
+   travel and production time. He can also make parts by hand, use a matching
+   powered assembler or prepare a dedicated parts machine when worthwhile.
+   The engineer uses actual materials, loads recipes, collects the parts and
    continues. The engineer can reuse an idle workshop. Missing stock is rechecked
    automatically. Give missing works while the engineer is waiting.
 
@@ -181,10 +202,10 @@ More examples for the window
    bots solar 900 60 40             Use a construction network for this field
 
 Connected lines
-   Stand near stocked belts, operating machines or supply chests (48 tiles)
+   Choose a site near stocked belts, machines or supply chests (48 tiles)
    and a pole on a working grid (64 tiles). Leave free land for the line.
    Request one to six rows. Omit coordinates for automatic siting, or give
-   an anchor within 60 tiles. Check the planned sources and parts first.
+   a charted anchor on this surface. He can walk there without you.
    New connections draw continuously and can slow other machines.
    Keep the feeds supplied. A chest can run empty.
 
@@ -239,7 +260,9 @@ Tasks and stock
    independently. Up to 32 jobs fit in a single model request. The game
    rechecks the whole surface for supplies. No pickup radius or walking
    deadline applies. Blocked routes, protected areas and other planets
-   still limit access. Matching powered assemblers come before handcrafting.
+   still limit access. For eligible parts he compares pickup travel, handcraft
+   time, working lines, powered machines and temporary workshop setup. He
+   can craft, deploy and use one to three assemblers and pack them up again.
    Disable auto-supply or auto-crafting in settings to restrict this.
 
 Robot logistics
@@ -326,8 +349,10 @@ Blueprints
    After linking, pasted and individually placed ghosts queue up. The queue
    survives a save and reload. Your own placements and those made by robots
    count too. Cancelled ghosts stay cancelled. Large designs are split
-   into batches. Tiles are excluded. You or the bots handle modules and special
-   qualities. Robots can claim ghosts even when you only request a layout.
+   into batches. The engineer can help with tiles and buildings of matching
+   quality. Ask for a recipe on a new ghost or a reviewed empty machine.
+   You or the bots handle remaining item requests. Robots can claim ghosts
+   even when you only request a layout.
 
 Travel and recovery
    Normal damage cannot kill the engineer. Long trips can use an empty seat
@@ -349,8 +374,9 @@ Voice and history
    Earlier saves, backups and the game's own console history are separate.
 
 Local power and production alerts run without AI. The Mac can send your typed
-or confirmed messages, player name, conversation history and summary, and
-selected map and factory measurements to OpenAI. Keep personal details and credentials out of chat.
+or confirmed messages, player name, conversation history and summary, saved
+goals, progress and selected map and factory measurements to OpenAI. Active
+goals can trigger automatic model calls. Keep credentials out of chat.
 Only use this setup on a trusted PC. Other local apps can access localhost UDP.
 
 Use /fai-unlink to disconnect the save and close the relay window to quit.

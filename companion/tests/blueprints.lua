@@ -175,8 +175,18 @@ local function test_blueprints(s, c, phase, call)
     desktop.cursor_stack = nil
     log("BLUEPRINT_SHARED_OK")
     action(desktop, "stop")
-    t.first.insert({ name = "iron-plate", count = 10 })
-    Factory.changed(t.first)
+    -- Keep the parallel fetch case, with a genuinely faster machine on
+    -- the return trip. A remote level-one assembler loses to handcrafting.
+    assert(t.producer.destroy())
+    t.producer = assert(s.create_entity({
+      name = "assembling-machine-3",
+      recipe = "iron-gear-wheel",
+      position = { 222.5, 134.5 },
+      force = desktop.force,
+    }))
+    Factory.changed(t.producer)
+    t.second.insert({ name = "iron-plate", count = 40 })
+    Factory.changed(t.second)
     t.start = _G.game.tick
     storage.test_phase = "stock_prep_queue"
   elseif phase == "stock_prep_queue" and _G.game.tick - t.start > 300 then
@@ -184,7 +194,7 @@ local function test_blueprints(s, c, phase, call)
     assert(call("poll").event.question)
     local list = call("propose_tasks", {
       orders = {
-        { action = "craft", item = "iron-gear-wheel", count = 5 },
+        { action = "craft", item = "iron-gear-wheel", count = 20 },
         { action = "fetch", item = "stone-brick", count = 2 },
         { action = "fetch", item = "stone-brick", count = 3 },
         { action = "fetch", item = "steel-plate", count = 1 },
@@ -201,7 +211,7 @@ local function test_blueprints(s, c, phase, call)
   elseif phase == "stock_queue" then
     local work = storage.companion_work
     local o = work.order
-    assert(c.crafting_queue_size == 0, "handcraft while idle matching assembler available")
+    assert(c.crafting_queue_size == 0, "handcrafted instead of using the faster machine on the route")
     if o and o.action == "fetch" and t.producer.is_crafting() then
       t.parallel = true
     end
@@ -209,7 +219,10 @@ local function test_blueprints(s, c, phase, call)
       return
     end
     assert(
-      t.parallel and t.producer.get_recipe().name == "iron-gear-wheel" and c.get_item_count("iron-gear-wheel") == 8
+      t.parallel
+        and t.producer.get_recipe().name == "iron-gear-wheel"
+        and t.producer.products_finished == 20
+        and c.get_item_count("iron-gear-wheel") == 23
     )
     assert(c.get_item_count("stone-brick") == 5 and t.second.get_item_count("stone-brick") == 2)
     log("PARALLEL_QUEUE_OK")

@@ -7,6 +7,7 @@ local S = require("modules.materials")
 local Scanner = require("modules.scanner")
 local World = require("modules.world_map")
 local Draft = require("modules.blueprint_draft")
+local Changes = require("modules.task_changes")
 local Direct = require("modules.direct_build")
 local Turrets = require("modules.turret_service")
 local P = { turret_scan = Turrets.scan, reset_drafts = Draft.reset, parts = Draft.parts }
@@ -99,7 +100,7 @@ function P.snapshot(p)
   end
   local project = st and st.queue[1]
   if project then
-    out.total, out.built, out.skipped = project.total, project.built, project.skipped
+    out.total, out.built, out.skipped = project.total - (project.omitted or 0), project.built, project.skipped
     out.direct = project.direct
     out.x, out.y = project.center.x, project.center.y
     out.need = project.bill
@@ -147,7 +148,7 @@ end
 local function add(p, st, q, g)
   if
     not g.valid
-    or g.type ~= "entity-ghost"
+    or (g.type ~= "entity-ghost" and g.type ~= "tile-ghost")
     or g.surface ~= p.surface
     or g.force ~= p.force
     or not g.unit_number
@@ -155,14 +156,24 @@ local function add(p, st, q, g)
   then
     return
   end
-  local item, n = util.item_to_place(g.ghost_name)
-  if not item or not S.simple(item) or g.quality.name ~= "normal" or (g.tags and g.tags.fai_job) then
+  local tile = g.type == "tile-ghost"
+  local part = (g.ghost_prototype.items_to_place_this or {})[1]
+  if not part or (not tile and g.tags and g.tags.fai_job) then
     q.skipped = q.skipped + 1
     return
   end
+  local item, n = part.name, part.count or 1
   st.seen[g.unit_number] = true
-  q.rows[#q.rows + 1] =
-    { ghost = g, id = g.unit_number, pos = g.position, name = g.ghost_name, item = item, count = n }
+  q.rows[#q.rows + 1] = {
+    ghost = g,
+    tile = tile,
+    quality = tile and "normal" or g.quality.name,
+    id = g.unit_number,
+    pos = g.position,
+    name = g.ghost_name,
+    item = item,
+    count = n,
+  }
   q.total = q.total + 1
   q.bill[item] = (q.bill[item] or 0) + n
 end
@@ -180,7 +191,7 @@ function P.before(p, e)
 end
 function P.placed(p, e)
   local st = state(p)
-  if not st or not st.auto or e.entity.type ~= "entity-ghost" then
+  if not st or not st.auto or (e.entity.type ~= "entity-ghost" and e.entity.type ~= "tile-ghost") then
     return
   end
   local stamp = st.stamp
@@ -193,6 +204,8 @@ function P.placed(p, e)
   local q = stamp.project
   if not q or q.total >= PROJECT_BATCH then
     q = project(p, stamp.center)
+    stamp.group = stamp.group or {}
+    q.group = stamp.group
     stamp.project = q
   end
   local empty = q.total == 0
@@ -210,10 +223,7 @@ local function anchor(p, a)
     return
   end
   local pos = { x = a.x, y = a.y }
-  if
-    (a.op == "help" and math.abs(pos.x) < 1000000 and math.abs(pos.y) < 1000000)
-    or util.dist(p.position, pos) <= 512
-  then
+  if math.abs(pos.x) < 1000000 and math.abs(pos.y) < 1000000 then
     return pos
   end
 end
@@ -264,11 +274,16 @@ local function place(p, a, pos)
     return nil, "blueprint"
   end
   local total = stack.get_blueprint_entity_count()
-  if total < 1 or next(stack.get_blueprint_tiles() or {}) then
+  local tiles = stack.get_blueprint_tiles() or {}
+  if total < 1 and not next(tiles) then
     return nil, "blueprint_size"
   end
   local rx, ry = 0, 0
-  for _, v in ipairs(stack.get_blueprint_entities()) do
+  for _, v in pairs(tiles) do
+    rx = math.max(rx, math.abs(v.position.x) + 1)
+    ry = math.max(ry, math.abs(v.position.y) + 1)
+  end
+  for _, v in ipairs(stack.get_blueprint_entities() or {}) do
     local proto = prototypes.entity[v.name]
     if not proto then
       return nil, "blueprint_size"
@@ -294,7 +309,7 @@ local function place(p, a, pos)
     })
   do
     local at = { x = pos.x + delta[1] * math.ceil(rx + 4), y = pos.y + delta[2] * math.ceil(ry + 4) }
-    if util.dist(p.position, at) <= 512 and clear(p, at, rx, ry, protected) then
+    if clear(p, at, rx, ry, protected) then
       local ghosts = stack.build_blueprint({
         surface = p.surface,
         force = p.force,
@@ -340,7 +355,7 @@ function P.submit(p, a)
     ghosts = p.surface.find_entities_filtered({
       position = a.op == "help" and at or nil,
       radius = a.op == "help" and 48 or nil,
-      type = "entity-ghost",
+      type = { "entity-ghost", "tile-ghost" },
       force = p.force,
     })
   elseif a.op == "mark" or a.op == "build" then
@@ -355,7 +370,7 @@ function P.submit(p, a)
   else
     return { error = "blueprint" }
   end
-  local q, first
+  local q, first, group = nil, nil, {}
   local targets, already, need = 0, 0, {}
   for _, g in pairs(ghosts) do
     if g.unit_number and st.seen[g.unit_number] then
@@ -363,6 +378,7 @@ function P.submit(p, a)
     else
       if not q or q.total >= PROJECT_BATCH then
         q = project(p, a.op == "help_all" and g.position or at)
+        q.group = group
         q.connect = a.connect
       end
       local before = q.total
@@ -424,6 +440,7 @@ local function done(st, q, row, built)
   if not row.direct then
     st.seen[row.id] = nil
   end
+  row.completed = built == true
   row.finished = true
   if row.node then
     row.node.finished = true
@@ -433,6 +450,9 @@ local function done(st, q, row, built)
     q.bill[row.item] = nil
   end
   if built then
+    if q.group and not row.utility then
+      q.group.last = row.pos
+    end
     q.built = q.built + 1
   else
     q.skipped = q.skipped + 1
@@ -445,7 +465,7 @@ local function valid(p, row)
     and g.force == p.force
     and g.unit_number == row.id
     and g.ghost_name == row.name
-    and g.quality.name == "normal"
+    and (row.tile or g.quality.name == (row.quality or "normal"))
     and g.position.x == row.pos.x
     and g.position.y == row.pos.y
 end
@@ -454,6 +474,7 @@ end
 -- the engineer from laying the belts another player is waiting for.
 function P.choose(p, c, o, say)
   local st, q = state(p), o.project
+  o.special, o.quality_source = nil, nil
   local protected, ready, types = zones(p), {}, {}
   -- Pipes and poles are sequential. Skip previously completed runs.
   local s = q.service
@@ -464,13 +485,13 @@ function P.choose(p, c, o, say)
   local last = s and s.plan and not s.changed and math.min(start, #q.rows) or #q.rows
   for i = start, last do
     local row = q.rows[i]
-    if not row.finished then
+    if not row.finished and not row.held then
       if not row.direct and not valid(p, row) then
-        local e = p.surface.find_entity(row.name, row.pos)
-        if e and e.force == p.force then
+        local e = Changes.replacement(p, row)
+        if e and not row.tile then
           Turrets.track(q, e)
         end
-        done(st, q, row, e and e.force == p.force)
+        done(st, q, row, e and true or false)
       elseif
         (row.utility and q.service.changed) or F.protected(row.ghost or { position = row.pos }, protected)
       then
@@ -483,10 +504,11 @@ function P.choose(p, c, o, say)
         and (row.retry or 0) <= game.tick
         and (row.direct or row.ghost.is_registered_for_construction())
       then
-        local t = types[row.item]
+        local key = row.item .. "/" .. (row.quality or "normal")
+        local t = types[key]
         if not t then
           t = { count = 0, distance = math.huge }
-          types[row.item] = t
+          types[key] = t
           ready[#ready + 1] = t
         end
         t.count = row.utility and q.bill[row.item] or t.count + row.count
@@ -503,6 +525,7 @@ function P.choose(p, c, o, say)
     end
     for i, v in ipairs(st.queue) do
       if v == q then
+        Changes.close(q)
         table.remove(st.queue, i)
         break
       end
@@ -532,17 +555,40 @@ function P.choose(p, c, o, say)
   for _, v in ipairs(ready) do
     local row = v.row
     o.center = row.pos
-    o.need = { [row.item] = math.min(v.count, 12 * row.count) }
-    local plan = S.plan(p, c, o)
-    if next(plan.missing) and v.count > row.count then
-      o.need[row.item] = row.count
-      plan = S.plan(p, c, o)
+    if row.quality and row.quality ~= "normal" then
+      if c.get_main_inventory().get_item_count({ name = row.item, quality = row.quality }) >= row.count then
+        o.need, chosen = {}, row
+        break
+      end
+      o.special = o.special or row
+    else
+      o.need = { [row.item] = math.min(v.count, 12 * row.count) }
+      local plan = S.plan(p, c, o)
+      if next(plan.missing) and v.count > row.count then
+        o.need[row.item] = row.count
+        plan = S.plan(p, c, o)
+      end
+      if not next(plan.missing) or plan.searching then
+        chosen = row
+        break
+      end
+      first = first or row
     end
-    if not next(plan.missing) or plan.searching then
-      chosen = row
-      break
+  end
+  if not chosen and o.special then
+    local r = o.special
+    local src = o.source and S.quality_source(p, c, r, protected)
+    if src then
+      o.need, o.target, o.center = {}, r, src.position
+      o.special = nil
+      o.quality_source = src
+      return true
     end
-    first = first or row
+    local info = ("Need %d %s (%s quality) at (%g, %g)."):format(r.count, r.item, r.quality, r.pos.x, r.pos.y)
+    if o.quality_notice ~= info then
+      say(info)
+      o.quality_notice = info
+    end
   end
   o.target = chosen or first
   if o.target then
@@ -555,20 +601,49 @@ function P.choose(p, c, o, say)
   return false
 end
 
+-- New vehicles have one empty logistics section containing just its index.
+local function has_requests(stack)
+  local cfg = stack.entity_logistic_sections
+  local sections = cfg.sections or {}
+  if cfg.trash_not_requested or #sections > 1 then
+    return true
+  end
+  for k in pairs(sections[1] or {}) do
+    if k ~= "index" then
+      return true
+    end
+  end
+  return false
+end
+
 function P.build(p, c, o)
   local row = o.target
+  if not row or row.held or row.finished then
+    return "skip"
+  end
   if
     not row.direct
     and (not valid(p, row) or F.protected(row.ghost, zones(p)) or not row.ghost.is_registered_for_construction())
   then
     return "skip"
   end
+  if o.quality_source then
+    local src = o.quality_source
+    if not src.valid then
+      return "skip"
+    end
+    if util.dist(c.position, src.position) > 4 then
+      return "walk"
+    end
+    S.quality_pickup(p, c, row, src, zones(p))
+    return "skip"
+  end
   if util.dist(c.position, row.pos) > 4 then
     return "walk"
   end
   local inv = c.get_main_inventory()
-  local spec = { name = row.item, quality = "normal", count = row.count }
-  if S.amount(inv, row.item) < row.count then
+  local spec = { name = row.item, quality = row.quality or "normal", count = row.count }
+  if inv.get_item_count({ name = row.item, quality = spec.quality }) < row.count then
     return "skip"
   end
   if row.direct then
@@ -589,19 +664,45 @@ function P.build(p, c, o)
     end
     return result
   end
-  if inv.remove(spec) ~= row.count then
-    error("Blueprint inventory changed")
+  -- revive cannot import a mined vehicle's saved equipment or logistics.
+  local stack = inv.find_item_stack({ name = row.item, quality = spec.quality })
+  if
+    stack
+    and stack.is_item_with_entity_data
+    and (
+      stack.grid
+      or stack.entity_color
+      or stack.entity_label
+      or has_requests(stack)
+      or not stack.entity_logistics_enabled
+      or not stack.entity_request_from_buffers
+      or not stack.entity_enable_logistics_while_moving
+      or stack.entity_auto_target_with_gunner
+      or not stack.entity_auto_target_without_gunner
+      or stack.entity_driver_is_gunner
+    )
+  then
+    done(state(p), o.project, row, false)
+    return "vehicle_data"
   end
+  local health = stack and stack.health
   local ok, items, entity = pcall(function()
     return row.ghost.revive({ raise_revive = true, overflow = inv })
   end)
   if not ok or not items then
-    assert(inv.insert(spec) == row.count)
     row.retry = game.tick + 600
     return "blocked"
   end
+  if stack and stack.is_item_with_entity_data and row.count == 1 then
+    stack.count = stack.count - 1
+  else
+    assert(inv.remove(spec) == row.count)
+  end
   -- Native revive retains recipes, directions, circuit settings and item requests.
   if entity and entity.valid then
+    if health and health < 1 and entity.health then
+      entity.health = math.min(entity.health, entity.max_health * health)
+    end
     F.changed(entity)
     Turrets.track(o.project, entity)
   end

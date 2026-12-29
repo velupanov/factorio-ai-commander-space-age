@@ -259,6 +259,105 @@ local function test_workshop(s, c, phase, say)
       assert(t.resumed and inv.get_item_count("repair-pack") == 103, storage.last_report)
       assert(inv.get_item_count("electronic-circuit") == 0 and inv.get_item_count("iron-gear-wheel") == 0)
       log("REPAIR_PACK_100_OK")
+      inv.clear()
+      t.box.get_inventory(defines.inventory.chest).clear()
+      assert(c.teleport({ 305, 105 }))
+      t.far = assert(s.create_entity({ name = "wooden-chest", force = desktop.force, position = { 486.5, 92.5 } }))
+      assert(t.far.insert({ name = "iron-gear-wheel", count = 25 }) == 25)
+      Factory.changed(t.far)
+      assert(inv.insert({ name = "iron-plate", count = 2 }) == 2)
+      t.before = human.get_item_count("iron-gear-wheel")
+      t.since = _G.game.tick
+      storage.test_phase = "bench_distance"
+    end
+  elseif phase == "bench_distance" and _G.game.tick - t.since > 360 then
+    assert(Factory.lookup(desktop, { kind = "chests", item = "iron-gear-wheel" }).total >= 1)
+    local _, r = Work.prepare(handlers, desktop, { action = "bring", item = "iron-gear-wheel", count = 1 })
+    assert(not next(r.pickup) and not next(r.missing), api.table_to_json(r))
+    order("bring", "iron-gear-wheel", 1)
+    storage.test_phase = "bench_short"
+  elseif phase == "bench_short" then
+    assert(c.position.x < 370)
+    if not o then
+      assert(
+        t.far.get_item_count("iron-gear-wheel") == 25 and human.get_item_count("iron-gear-wheel") == t.before + 1
+      )
+      assert(inv.get_item_count("iron-plate") == 0)
+      log("SHORT_HANDCRAFT_OK")
+      t.near = assert(s.create_entity({ name = "iron-chest", position = { 351.5, 111.5 }, force = desktop.force }))
+      assert(t.near.insert({ name = "iron-gear-wheel", count = 1 }) == 1)
+      assert(inv.insert({ name = "iron-plate", count = 2 }) == 2)
+      order("bring", "iron-gear-wheel", 1)
+      storage.test_phase = "bench_near"
+    end
+  elseif phase == "bench_near" and not o then
+    assert(
+      t.near.get_item_count("iron-gear-wheel") == 0 and human.get_item_count("iron-gear-wheel") == t.before + 2
+    )
+    assert(inv.get_item_count("iron-plate") == 2)
+    log("SHORT_PICKUP_OK")
+    assert(c.teleport({ 305, 105 }))
+    t.idle = assert(s.create_entity({
+      name = "assembling-machine-3",
+      recipe = "automation-science-pack",
+      force = desktop.force,
+      position = { 305.5, 100.5 },
+    }))
+    Factory.changed(t.idle)
+    inv.clear()
+    inv.insert({ name = "iron-gear-wheel", count = 8 })
+    inv.insert({ name = "copper-plate", count = 8 })
+    t.since = _G.game.tick
+    storage.test_phase = "bench_power"
+  elseif phase == "bench_power" and _G.game.tick - t.since > 460 then
+    assert(t.idle.energy > 0 and c.teleport({ 305, 105 }))
+    local check, r =
+      Work.prepare(handlers, desktop, { action = "craft", item = "automation-science-pack", count = 8 })
+    assert(
+      check and r.manufacture and r.manufacture["automation-science-pack"] == 8,
+      api.table_to_json({
+        result = r,
+        hand = c.crafting_speed,
+        station = t.idle.crafting_speed,
+        producers = #Factory.producers(desktop, "automation-science-pack"),
+      })
+    )
+    order("craft", "automation-science-pack", 8)
+    storage.test_phase = "bench_configured"
+  elseif phase == "bench_configured" then
+    assert(c.crafting_queue_size == 0, "Handcrafted despite a faster assembler")
+    if not o then
+      assert(
+        inv.get_item_count("automation-science-pack") == 8 and t.idle.products_finished == 8,
+        storage.last_report
+      )
+      log("FAST_CONFIGURED_OK")
+      inv.clear()
+      -- No assemblers, circuits, gears or pipes in the backpack. Just enough
+      -- raw stock for one assembler and one assembler-only engine.
+      assert(inv.insert({ name = "iron-plate", count = 26 }) == 26)
+      assert(inv.insert({ name = "copper-plate", count = 5 }) == 5)
+      assert(inv.insert({ name = "steel-plate", count = 1 }) == 1)
+      order("craft", "engine-unit", 1)
+      storage.test_phase = "bench_bootstrap"
+    end
+  elseif phase == "bench_bootstrap" then
+    assert(c.position.x < 370, "Travelled to distant parts for a cheap intermediate")
+    if c.crafting_queue_size > 0 and c.crafting_queue[1].recipe == "assembling-machine-1" then
+      t.made_machine = true
+    end
+    if o and o.bench and o.stage == "parallel" then
+      assert(#o.bench.machines == 1)
+      local e = o.bench.machines[1].entity
+      if e.is_crafting() and e.get_recipe().name == "engine-unit" then
+        t.made_engine = true
+      end
+    end
+    if not o then
+      assert(t.made_machine and t.made_engine and inv.get_item_count("engine-unit") == 1, storage.last_report)
+      assert(inv.get_item_count("assembling-machine-1") == 1 and t.far.get_item_count("iron-gear-wheel") == 25)
+      assert(t.idle.valid and t.idle.get_recipe().name == "automation-science-pack")
+      log("BOOTSTRAP_ASSEMBLER_OK")
       storage.test_phase = "done"
     end
   end

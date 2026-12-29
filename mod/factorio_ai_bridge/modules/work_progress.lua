@@ -14,6 +14,7 @@ local labels = {
   optimize = "Optimize production",
   redesign = "Redesign production",
   circuit = "Rewire circuit",
+  set_recipe = "Set recipe",
   solar = "Build solar field",
   steam = "Build steam power",
   ["iron-plate"] = "Smelt iron",
@@ -225,6 +226,9 @@ function P.describe(o, c, a, pending)
   if o.parent then
     r.path = "Resume afterwards    " .. title(o.parent)
   end
+  if o.recipe_change then
+    r.phase = "Set " .. o.recipe_change.recipe .. at(o.center)
+  end
   if o.circuit then
     r.phase = ("Inspect devices %d/%d before wiring"):format(o.circuit.index, #o.circuit)
     r.ratio = (o.circuit.index - 1) / #o.circuit
@@ -233,7 +237,7 @@ function P.describe(o, c, a, pending)
     local q = o.project
     r.title = (q.direct and "Direct build   /   %d of %d built" or "Shared blueprint   /   %d of %d built"):format(
       q.built,
-      q.total
+      q.total - (q.omitted or 0)
     )
     r.phase = stage == "waiting" and "Waiting for supplies"
       or stage == "assisting" and "Waiting for access or robots"
@@ -242,7 +246,7 @@ function P.describe(o, c, a, pending)
       or stage
     r.path = o.target and (o.target.name .. at(o.target.pos))
       or (q.direct and "Checking remaining parts" or "Checking remaining ghosts")
-    r.ratio = q.built / math.max(1, q.total)
+    r.ratio = q.built / math.max(1, q.total - (q.omitted or 0))
     if q.service and (q.service.plan or stage == "turret_check") then
       local s = q.service
       r.title = ("Turret supply   /   %d of %d checked"):format(s.index - 1, #s.targets)
@@ -315,7 +319,7 @@ function P.describe(o, c, a, pending)
     local bench = o.bench
     r.phase = stage == "deploying" and "Setting up workshop"
       or stage == "packing_kit" and "Packing machines and modules"
-      or "Three parallel assemblers"
+      or ("Portable workshop (%d)"):format(bench.kit.size or 3)
     count(r, bench.completed, bench.units * bench.yield, bench.recipe)
     r.path = "Portable workshop    " .. S.list(bench.kit.goals)
   end

@@ -124,6 +124,12 @@ local function test_stock(s, c, phase)
     assert(q.total == 1 and q.rows[1].contents["solar-panel"] == 1)
     log("REMOTE_OUTPUT_OK")
     t.producer.get_output_inventory().clear()
+    -- This completed output is a detour. The local machine will finish
+    -- before a round trip, including when the player is still back home.
+    t.detour = assert(s.create_entity({ name = "iron-chest", force = desktop.force, position = { 262.5, 147.5 } }))
+    t.detour.insert({ name = "iron-gear-wheel", count = 2 })
+    storage.companion_outputs = storage.companion_outputs or {}
+    storage.companion_outputs[t.detour.unit_number] = t.detour
     local grid = assert(
       s.create_entity({ name = "electric-energy-interface", position = { 222, 141 }, force = desktop.force })
     )
@@ -151,6 +157,9 @@ local function test_stock(s, c, phase)
       return
     end
     assert(c.get_item_count("iron-gear-wheel") == 3)
+    assert(t.detour.get_item_count("iron-gear-wheel") == 2)
+    storage.companion_outputs[t.detour.unit_number] = nil
+    t.detour.destroy()
     log("BATCH_PICKUP_OK")
     t.stack = _G.game.create_inventory(1)
     t.stack[1].set_stack({ name = "blueprint" })

@@ -6,6 +6,7 @@ local L = require("modules.robot_sites")
 local S = require("modules.materials")
 local util = require("modules.util")
 local D = {}
+local rolling = { locomotive = true, ["cargo-wagon"] = true, ["fluid-wagon"] = true, ["artillery-wagon"] = true }
 local function site(p, row, z)
   local q, proto = row.pos, prototypes.entity[row.name]
   local dx, dy = proto.tile_width / 2 - 0.01, proto.tile_height / 2 - 0.01
@@ -15,7 +16,7 @@ local function site(p, row, z)
   for i = math.floor((q.x - dx) / 32), math.floor((q.x + dx) / 32) do
     for j = math.floor((q.y - dy) / 32), math.floor((q.y + dy) / 32) do
       if not p.force.is_chunk_charted(p.surface, { i, j }) then
-        return false
+        return false, "uncharted"
       end
     end
   end
@@ -33,6 +34,16 @@ local function site(p, row, z)
       and e.type ~= "corpse"
       and e.type ~= "particle"
       and e.type ~= "smoke"
+      and not (
+        rolling[proto.type]
+        and e.force == p.force
+        and (
+          e.type == "straight-rail"
+          or e.type == "half-diagonal-rail"
+          or e.type == "curved-rail-a"
+          or e.type == "curved-rail-b"
+        )
+      )
     then
       return false
     end
@@ -40,20 +51,15 @@ local function site(p, row, z)
   return true
 end
 local function params(p, row)
-  return { name = row.name, position = row.pos, force = p.force, direction = row.direction }
+  return { name = row.name, position = row.pos, force = p.force, direction = row.direction, quality = row.quality }
 end
 function D.submit(p, bp, at, st, project, batch, z, connect)
-  local queue, rows, need = {}, {}, {}
+  local queue, rows, need, group = {}, {}, {}, {}
   local q
   for _, part in ipairs(bp.entities) do
     local item, n = util.item_to_place(part.name)
     local proto = prototypes.entity[part.name]
-    if
-      not item
-      or not S.simple(item)
-      or not proto.is_building
-      or (p.force.recipes[item] and not p.force.recipes[item].enabled)
-    then
+    if not item or not proto or proto.has_flag("not-blueprintable") then
       return { error = "direct_part", part = part.name }
     end
     local x, y = part.position.x, part.position.y
@@ -69,17 +75,20 @@ function D.submit(p, bp, at, st, project, batch, z, connect)
       pos = { x = at.x + x, y = at.y + y },
       direction = ((part.direction or 0) + at.rotation) % 16,
       recipe = part.recipe,
+      quality = part.quality or "normal",
       control = part.control_behavior,
       belt_end = part.type,
       links = {},
     }
-    if not site(p, row, z) or not p.surface.can_place_entity(params(p, row)) then
-      return { error = "draft_site", part = row.name, x = row.pos.x, y = row.pos.y }
+    local valid, why = site(p, row, z)
+    if not valid or not p.surface.can_place_entity(params(p, row)) then
+      return { error = why or "draft_site", part = row.name, x = row.pos.x, y = row.pos.y }
     end
     rows[row.id] = row
     need[item] = (need[item] or 0) + n
     if not q or q.total >= batch then
       q = project(p, { x = at.x, y = at.y })
+      q.group = group
       q.connect = connect
       q.direct, q.connected, q.failures = true, 0, 0
       queue[#queue + 1] = q
@@ -133,11 +142,20 @@ function D.place(p, row, q, inv, spec, z)
     return "blocked"
   end
   arg.recipe, arg.type, arg.fast_replace = row.recipe, row.belt_end, false
-  assert(inv.remove(spec) == row.count)
+  local stack = inv.find_item_stack({ name = spec.name, quality = spec.quality })
+  if not stack then
+    return "skip"
+  end
+  if stack.is_item_with_entity_data then
+    arg.item = stack
+  end
   local e
   local ok, err = pcall(function()
     e = assert(p.surface.create_entity(arg))
     assert(e.valid and e.position.x == row.pos.x and e.position.y == row.pos.y)
+    if stack.health < 1 and e.health then
+      e.health = math.min(e.health, e.max_health * stack.health)
+    end
     if row.recipe then
       local recipe = e.get_recipe()
       assert(recipe and recipe.name == row.recipe)
@@ -152,8 +170,12 @@ function D.place(p, row, q, inv, spec, z)
     if e and e.valid then
       e.destroy()
     end
-    assert(inv.insert(spec) == row.count)
     return "rejected"
+  end
+  if stack and stack.is_item_with_entity_data and row.count == 1 then
+    stack.count = stack.count - 1
+  else
+    assert(inv.remove(spec) == row.count)
   end
   if row.node then
     row.node.entity, row.node.built_direction = e, e.direction

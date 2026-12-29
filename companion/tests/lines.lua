@@ -186,8 +186,14 @@ local function test_lines(s, c, phase)
     storage.parts_belt = belt
     storage.test_phase = "new_optimize"
   elseif phase == "new_optimize" and _G.game.tick > storage.grid_tick + 35 then
+    local cheap, quick = Work.prepare(handlers, desktop, { action = "optimize" })
+    assert(cheap and cheap.handcraft and not cheap.fabricate and not next(quick.missing), api.table_to_json(quick))
+    -- Slow manual crafting in this fixture so the same bill now favors
+    -- a real powered parts machine, even including the setup trip.
+    desktop.force.manual_crafting_speed_modifier = -0.9
     local o, r = Work.prepare(handlers, desktop, { action = "optimize" })
     assert(o, api.table_to_json(r))
+    log("LINE_SOURCE_CHOICE_OK " .. c.crafting_speed)
     log("OPTIMIZATION " .. o.description)
     Preview.show(desktop, o)
     local drawing = assert(storage.companion_preview[1])
@@ -195,7 +201,7 @@ local function test_lines(s, c, phase)
     Preview.clear()
     assert(not drawing.valid)
     assert(o.line.target == storage.target and r.repair and r.product == "iron-gear-wheel")
-    assert(o.source == "factory" and o.fabricate and o.station_site and not o.handcraft)
+    assert(o.source == "factory" and o.fabricate and o.station_site and o.handcraft, api.table_to_json(r))
     assert(
       r.pickup.inserter >= 2 and not next(r.missing) and r.manufacture["transport-belt"] > 0,
       api.table_to_json(r)
@@ -217,6 +223,7 @@ local function test_lines(s, c, phase)
     assert(c.crafting_queue_size == 0)
     local reuse = Work.prepare(handlers, desktop, { action = "line", item = "iron-gear-wheel", count = 1 })
     assert(reuse and reuse.station == station)
+    desktop.force.manual_crafting_speed_modifier = 0
     log("AUTONOMOUS_WORK_OK")
     Work.stop(desktop)
     stage_factory(s, c)

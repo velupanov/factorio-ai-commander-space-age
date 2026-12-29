@@ -1,4 +1,7 @@
 -- The network session, voice requests and unapproved proposals are never saved.
+local Goals = require("modules.goals")
+local Changes = require("modules.task_changes")
+local Recipes = require("modules.machine_recipes")
 local Pins = require("modules.map_pins")
 local Circuit = require("modules.circuit_work")
 local RobotWork = require("modules.robot_work")
@@ -114,19 +117,25 @@ local function refresh(p)
   local online = linked and session and last_poll and game.tick - last_poll < (thinking and 54000 or 3600)
   local status = not linked and "Offline" or online and "Connected" or "Waiting for relay"
   if thinking and game.tick - (answer and answer.updated or thinking) > 54000 then
+    Goals.close(p, answer, true)
     thinking, answer, question = nil, nil, nil
   end
-  local work
+  local work, plan, headline, step
   if p.gui and p.gui.screen.fai_engineer_window then
     work = Work.progress(p, linked and pending)
+    plan, headline, step = Goals.describe(p)
   end
   if linked and Factory.scanning(p) then
     status = status .. "   /   Checking factory stock"
   end
   UI.refresh(p, {
     work = work,
+    plan = plan,
+    headline = headline,
+    step = step,
     linked = linked,
     response = response_status(p),
+    details = linked and thinking and answer and answer.details or "",
     busy = thinking ~= nil,
     tier = tier(p),
     online = online or false,
@@ -140,6 +149,12 @@ local function refresh(p)
   })
 end
 local function reset(index)
+  if owner then
+    local p = game.get_player(owner)
+    if p then
+      Goals.restore(p)
+    end
+  end
   answer = nil
   Blueprints.reset_drafts()
   Circuit.reset()
@@ -149,6 +164,7 @@ local function reset(index)
   listening, read_aloud, speech, last_poll, thinking = nil, false, nil, nil, nil
 end
 local function link(p)
+  Goals.restore(p)
   Blueprints.enable(p)
   Factory.tick(p)
   reset(p.index)
@@ -165,7 +181,8 @@ local function approve(p)
   end
   pending = nil
   Preview.clear()
-  local ok, text = pcall(Work.begin, handlers, p, o, true)
+  local ok, text, started = pcall(Work.begin, handlers, p, o, true)
+  Goals.review_result(p, o, ok and started)
   if not ok then
     log("[Engineer] " .. tostring(text))
   end
@@ -226,6 +243,7 @@ local function action(p, id, text)
   elseif id == "approve" then
     approve(p)
   elseif id == "cancel" then
+    Goals.review_result(p, pending, false)
     pending, suggestion = nil, nil
     Preview.clear()
     submitted = true
@@ -245,6 +263,36 @@ local function action(p, id, text)
     local cmd = #text <= 500 and command(text) or ""
     if cmd == "tier" or cmd == "tier fast" or cmd == "tier normal" or cmd == "fast" or cmd == "normal" then
       return action(p, "tier", cmd == "tier" and "" or cmd:gsub("^tier ", ""))
+    end
+    local goal_message, abort = Goals.local_command(p, cmd)
+    if goal_message then
+      if abort then
+        if pending and pending.goal_id then
+          pending = nil
+          Preview.clear()
+        end
+        if answer and answer.goal_id and thinking then
+          thinking, question, answer, incoming, suggestion = nil, nil, nil, nil, nil
+        end
+      end
+      UI.say(p, goal_message)
+      refresh(p)
+      return true
+    end
+    local revised = owner == p.index and Changes.command(p, cmd)
+    if revised then
+      UI.say(p, text, "You")
+      say(p, revised, text)
+      suggestion = nil
+      if thinking and answer and answer.live and (submitted or answer.goal_id) then
+        question = question .. "\n\n" .. text
+        answer.details = nil
+        answer.steering[#answer.steering + 1] = text
+        answer.revised = #answer.steering
+        incoming, answer.updated, answer.phase = nil, game.tick, "steering"
+      end
+      refresh(p)
+      return true
     end
     if owner == p.index and execute_text(cmd) then
       if pending then
@@ -281,7 +329,7 @@ local function action(p, id, text)
       return true
     end
     if cmd == "tasks" or cmd == "задачи" or cmd == "очередь" then
-      UI.say(p, Work.tasks())
+      UI.say(p, Work.tasks() .. Changes.describe(p))
       return true
     end
     if cmd == "clear" then
@@ -312,6 +360,7 @@ local function action(p, id, text)
       end
       UI.say(p, text, "You")
       question = question .. "\n\n" .. text
+      answer.details = nil
       answer.steering[#answer.steering + 1] = text
       answer.updated, answer.phase = game.tick, "steering"
       incoming, suggestion, compared = nil, nil, false
@@ -348,7 +397,12 @@ function M.before_build(e)
   end
 end
 function M.player_built(e)
-  if not game.is_multiplayer() and e.entity and e.entity.valid and e.entity.type == "entity-ghost" then
+  if
+    not game.is_multiplayer()
+    and e.entity
+    and e.entity.valid
+    and (e.entity.type == "entity-ghost" or e.entity.type == "tile-ghost")
+  then
     Blueprints.placed(game.get_player(e.player_index), e)
   end
 end
@@ -374,6 +428,7 @@ function M.tick()
   for _, p in pairs(game.connected_players or {}) do
     if p.index == owner then
       if pending and (game.tick >= pending.expires or p.surface.name ~= pending.surface) then
+        Goals.review_result(p, pending, false)
         pending = nil
         Preview.clear()
         say(p, "Proposal expired.")
@@ -440,6 +495,11 @@ local function snapshot(player)
     unlocked = unlocked,
     teammate = Work.snapshot(),
     map_pins = true,
+    task_changes = true,
+    goals = true,
+    goal = Goals.snapshot(player),
+    recipe_tools = true,
+    activity_details = true,
     turret_service = true,
     blueprints = Blueprints.snapshot(player),
     catalog = Factory.summary(player),
@@ -447,6 +507,18 @@ local function snapshot(player)
 end
 
 local errors = {
+  draft_grid = "Check part centers. Odd dimensions use half tiles, even dimensions use whole tiles.",
+  uncharted = "This site is outside the charted area. Explore it before planning construction.",
+  recipe_fixed = "This machine has a fixed or automatic recipe.",
+  recipe_target = "The selected machine or ghost changed. Scan this site again.",
+  recipe_busy = "This machine is crafting. Wait until it is idle.",
+  recipe_stock = "Empty the machine and its modules before changing the recipe.",
+  recipe_fluids = "The machine contains fluid. Drain it before changing the recipe.",
+  recipe_controlled = "This recipe is controlled by a circuit.",
+  recipe_locked = "Research this recipe before setting it on a live machine.",
+  recipe_machine = "The machine does not accept this recipe category.",
+  recipe_unknown = "No such recipe. Check the recipe catalog.",
+  recipe_rejected = "The machine did not retain that recipe. Check ports and configuration.",
   beacon_slots = "Not enough empty compatible beacon slots. Check the target and module type.",
   rail_route = "No clear, charted route. Try a different grid connection or track endpoints at least 60 tiles apart.",
   ore = "No suitable explored solid resource patch. Specify the deposit coordinates.",
@@ -456,7 +528,7 @@ local errors = {
   circuit_scan = "Scan the current endpoints before changing a live circuit.",
   circuit_wire = "Check wire color, ports, existing links and endpoint IDs.",
   circuit_reach = "Wire too long or still attached to an omitted device. Add a relay or disconnect first.",
-  direct_part = "Direct construction needs a researched building with a normal placement item.",
+  direct_part = "This prototype has no usable placement item.",
   custom_only = "Direct construction needs a new custom design.",
   train_changed = "Select a stationary manual train without passengers, interrupts or a group and two uniquely named connected stops.",
   corpse = "No eligible character corpse with items on this surface.",
@@ -464,14 +536,14 @@ local errors = {
   draft_edit = "Invalid blueprint edit. Inspect the selection and choose compatible parts.",
   draft_changed = "The draft expired or the selected blueprint changed. Preview it again.",
   draft_site = "No safe site for this layout. Check grid snapping or try a different site.",
-  blueprint_size = "Choose an entity blueprint without tiles.",
-  no_ghosts = "No new supported ghosts here. Check the existing projects and normal quality.",
+  blueprint_size = "Choose a nonempty blueprint with available prototypes.",
+  no_ghosts = "No new buildable ghosts here. Check the projects and placement items.",
   redesign = "No safe redesign found. Select a connected normal-quality assembler or stone furnace without modules, wires or a locked recipe. Check research and room for expansion.",
   healthy = "No safe repair found. Specify an existing problem machine or a production line to expand.",
   site_changed = "That location needs an owned, stalled assembler, furnace or dry boiler with a supported repair.",
   no_distant = "No supported stalled machine found beyond 48 tiles on this surface.",
   splitter = "Research Logistics for splitters or request just one row.",
-  line_range = "Choose a line anchor within 60 tiles.",
+  line_range = "Choose an integer line anchor on this surface.",
   grid = "I need a nearby powered electric pole. Check generation and connect a pole within 64 tiles.",
   route = "No safe route for all belts and power poles. Try a different site or clear a path near the source.",
   feeds = "Missing nearby input sources.",
@@ -492,15 +564,34 @@ local errors = {
   recipe = "I cannot handcraft this recipe. Check research or request a line.",
   line = "Choose an unlocked, single-product recipe for assembling machine 1 with solid inputs.",
   target = "No nearby machine accepts that item right now.",
-  range = "Use a nearby location within 512 tiles.",
+  range = "Check both coordinates and the rotation on this surface.",
   item = "Use a regular item and a whole count within bounds.",
 }
 propose = function(h, p, a, expected)
+  local goal_id = thinking and Goals.current(p, answer)
+  if thinking and answer and answer.goal_id and (not goal_id or a.action == "stop") then
+    return { error = "goal_unavailable" }
+  end
   if pending and pending.expires <= game.tick then
+    Goals.review_result(p, pending, false)
     pending = nil
     Preview.clear()
   end
   suggestion = nil
+  if a.action == "set_recipe" and a.ghost == true then
+    if not question or not thinking or submitted then
+      return { error = "no_request" }
+    end
+    local result, text = Recipes.ghost(p, a)
+    if result.started then
+      if goal_id then
+        answer.goal_work = true
+      end
+      submitted = true
+      say(p, text)
+    end
+    return result
+  end
   if a.action == "come" then
     if not question or not thinking or submitted then
       return { error = "no_request" }
@@ -518,8 +609,20 @@ propose = function(h, p, a, expected)
       return { error = "no_request" }
     end
     local submit = a.action == "blueprint" and Blueprints.submit or Civil.mark
+    local blueprints = storage.companion_blueprints
+    local before = blueprints and #blueprints.queue or 0
     local result, text = submit(p, a)
     if result.started or result.marked then
+      if goal_id then
+        answer.goal_work = true
+        local jobs = storage.companion_blueprints and storage.companion_blueprints.queue or {}
+        for i = before + 1, #jobs do
+          jobs[i].goal_id = goal_id
+          if jobs[i].group then
+            jobs[i].group.goal_id = goal_id
+          end
+        end
+      end
       submitted = true
     end
     if text then
@@ -546,6 +649,7 @@ propose = function(h, p, a, expected)
     end
     return res
   end
+  o.goal_id = goal_id
   o.previous = storage.companion_work and storage.companion_work.order
   if not o.review then
     -- No work from passive polls, unsolicited RPCs or a second call on the same turn.
@@ -560,6 +664,9 @@ propose = function(h, p, a, expected)
     if not started then
       say(p, text)
       return { error = "busy" }
+    end
+    if goal_id then
+      answer.goal_work = true
     end
     if joined then
       res = { combined = joined }
@@ -579,6 +686,7 @@ propose = function(h, p, a, expected)
   end
   o.expires = game.tick + 7200
   pending = o
+  Goals.review(p, o)
   local ok, err = pcall(Preview.show, p, o)
   if not ok then
     Preview.clear()
@@ -587,6 +695,9 @@ propose = function(h, p, a, expected)
   res.approval = true
   if thinking and answer then
     answer.review = true
+    if goal_id then
+      answer.goal_work = true
+    end
   end
   Dialog.record(p, "Order preview (requires local approval)", o.description)
   local instruction = (o.action == "optimize" or o.action == "redesign")
@@ -618,10 +729,14 @@ local function dispatch(h, p, r, id, source)
     -- Only an idle gateway polls. A previous generation can remain here
     -- after a transport timeout. Never let it swallow future messages.
     if thinking and answer and answer.live then
+      Goals.close(p, answer, true)
       thinking, question, answer, incoming, suggestion = nil, nil, nil, nil, nil
       UI.say(p, "Reply interrupted. Check Tasks before resending. Accepted work stays active.")
     end
     local event = table.remove(queue, 1)
+    if not event and not pending and not thinking then
+      event = Goals.event(p)
+    end
     if event and event.question then
       question, thinking, submitted = event.question, game.tick, false
       sequence = sequence + 1
@@ -636,6 +751,7 @@ local function dispatch(h, p, r, id, source)
         steering = {},
       }
       suggestion, compared = nil, false
+      Goals.open(p, answer, event)
       event.dialog = Dialog.cursor(p)
     end
     if not event and game.tick >= next_audit and not pending then
@@ -665,6 +781,7 @@ local function dispatch(h, p, r, id, source)
         steering = answer.steering,
         submitted = submitted == true or answer.review == true,
         dialog = Dialog.cursor(p),
+        goal = Goals.snapshot(p),
       }
     end
   end
@@ -684,6 +801,9 @@ local function dispatch(h, p, r, id, source)
     end
     if r.turn_id and (a.step > 0 or a.phase == "compact") then
       answer.live = true
+    end
+    if a.summary ~= nil or a.tools ~= nil then
+      answer.details = UI.details(a)
     end
     answer.phase, answer.tier, answer.step, answer.updated = a.phase, a.tier, a.step, game.tick
     last_poll = game.tick
@@ -746,9 +866,10 @@ local function dispatch(h, p, r, id, source)
       say(p, a.message, question)
     end
     if answer and thinking then
+      Goals.close(p, answer, a.record == false)
       answer.elapsed = math.floor((game.tick - thinking) / 60)
       answer.finished = game.tick
-      answer.steering = nil
+      answer.steering, answer.details = nil, nil
       answer.failed = a.record == false
     end
     thinking, question, incoming = nil, nil, nil
@@ -757,6 +878,41 @@ local function dispatch(h, p, r, id, source)
   end
   if cmd == "blueprint_inspect" or cmd == "blueprint_preview" then
     return Blueprints.read(p, a, cmd == "blueprint_preview")
+  end
+  if cmd == "recipe_catalog" then
+    return Recipes.catalog(p, a)
+  end
+  if cmd == "goal_plan" then
+    if not question or not thinking or not answer or submitted or pending or r.turn_id ~= answer.id then
+      return { error = "no_request" }
+    end
+    local result = Goals.edit(p, answer, a)
+    if result.goal then
+      refresh(p)
+    end
+    return result
+  end
+  if cmd == "task_targets" then
+    return Changes.list(p, a)
+  end
+  if cmd == "revise_task" then
+    if
+      not question
+      or not thinking
+      or not answer
+      or (answer.goal_turn and #answer.steering == 0)
+      or answer.revised == #answer.steering
+    then
+      return { error = "no_request" }
+    end
+    local result, text = Changes.revise(p, a)
+    if result.updated then
+      answer.revised = #answer.steering
+      submitted, suggestion = true, nil
+      say(p, text)
+      refresh(p)
+    end
+    return result
   end
   if cmd == "map_pins" then
     return Pins.list(p, a)

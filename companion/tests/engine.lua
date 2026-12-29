@@ -199,11 +199,29 @@ function M.smoke()
     end
     assert(current.revision == 0)
     local status = { turn_id = id, step = 1, phase = "reasoning", tier = "normal" }
+    status.summary = "План [img=bad]"
+    status.tools = {
+      {
+        name = "map_search",
+        input = string.rep("я", 125) .. "private",
+        output = string.rep("z", 125) .. "secret",
+      },
+    }
     assert(scoped("answer_status", status, 0).active)
+    local details = w.details.body.caption
+    assert(
+      w.details.visible and details:find("План") and details:find("map_search") and not details:find("%[")
+    )
+    assert(not details:find("private") and not details:find("secret") and details:find("…"))
+    click(w.response.fai_chat_details)
+    assert(not w.details.visible)
+    click(w.response.fai_chat_details)
+    assert(w.details.visible)
+    status.summary, status.tools = nil, nil
     assert(scoped("text_part", { kind = "reply", index = 1, final = false, message = "stale" }, 0).received)
     field.text = "Только на севере"
     click(field, defines.events.on_gui_confirmed)
-    assert(w.response.phase.caption:find("Updating request") and #queue == 0)
+    assert(w.response.phase.caption:find("Updating request") and #queue == 0 and not w.details.visible)
     assert(scoped("map_pin", { op = "add", x = 0, y = 0 }, 0).steered)
     assert(scoped("text_part", { kind = "reply", index = 2, final = true, message = "wrong" }, 0).steered)
     assert(scoped("propose", { action = "blueprint", op = "off" }, 0).steered)
@@ -218,8 +236,11 @@ function M.smoke()
     assert(scoped("reply", { message = "wrong" }, 1).steered)
     assert(scoped("propose_tasks", { orders = { { action = "come" } } }, 1).steered)
     status.step = 2
-    assert(scoped("answer_status", status, 2).active)
+    status.summary = "New plan"
+    assert(scoped("answer_status", status, 2).active and w.details.visible)
     assert(scoped("reply", { message = "План для севера" }, 2).sent)
+    assert(not w.details.visible and w.details.body.caption == "" and not w.response.fai_chat_details.visible)
+    log("TRANSIENT_DETAILS_OK")
     assert(scoped("reply", { message = "duplicate" }, 2).interrupted)
     local replies = send("history", { start = 1, last = 2 }).rows
     assert(
@@ -334,7 +355,34 @@ function M.smoke()
     f.recipes[name].enabled = true
   end
   local tree = assert(s.create_entity({ name = "tree-01", position = { 12.5, 12.5 } }))
-  local result = order(e)
+  cmd("ask", "Цель — запитать север")
+  local first = send("poll")
+  assert(first.context.goals and not first.context.goal)
+  local function goal_tool(current, a)
+    local g = current.context.goal
+    if g then
+      a.id, a.version = g.id, g.version
+    end
+    return send("goal_plan", a, false, current.event.turn_id, 0)
+  end
+  local initial = assert(goal_tool(first, {
+    op = "start",
+    title = "Запитать север",
+    steps = { "Найти площадку", "Поставить панель" },
+  }).goal)
+  assert(w.objective.visible and w.objective.caption:find("1/2") and w.objective.tooltip:find("панель"))
+  assert(send("reply", { message = "Нашёл площадку." }).sent)
+  local continuation = send("poll")
+  assert(continuation.event.goal_turn and continuation.context.goal.id == initial.id)
+  assert(goal_tool(continuation, { op = "start", title = "Other", steps = { "Other" } }).error == "goal_exists")
+  local second =
+    goal_tool(continuation, { op = "advance", evidence = "Площадка 12.5, 12.5 у дерева" }).goal
+  assert(second.step == 2 and #second.completed == 1)
+  assert(goal_tool(continuation, { op = "advance", evidence = "stale" }).error == "goal_changed")
+  assert(send("propose", { action = "stop" }).error == "goal_unavailable")
+  local result = send("propose", e)
+  assert(send("reply", { message = "Проверь место." }).sent)
+  assert(Goals.snapshot(desktop).status == "review" and not send("poll").event)
   assert(result.approval and result.review_reasons[1] == "clear" and not result.started, api.table_to_json(result))
   assert(w.actions.visible and w.activity.phase.caption == "Awaiting approval")
   click(w.compose.fai_chat_mic)
@@ -348,6 +396,16 @@ function M.smoke()
   cmd("cancel")
   cmd("approve")
   assert(not storage.companion_work.order and tree.valid)
+  assert(Goals.snapshot(desktop).status == "paused" and not send("poll").event)
+  cmd("ask", "продолжи цель")
+  local resumed = send("poll")
+  assert(resumed.event.goal_turn and resumed.context.goal.step == 2)
+  cmd("ask", "пауза цели")
+  assert(send("reply", { message = "stale" }, false, resumed.event.turn_id, 0).interrupted)
+  assert(not send("poll").event)
+  cmd("ask", "сбросить цель")
+  assert(not Goals.snapshot(desktop))
+  log("GOAL_REVIEW_OK")
   assert(order(e).approval)
   game.tick = game.tick + 7201
   cmd("approve")
@@ -457,7 +515,25 @@ function M.smoke()
     step()
   end
   assert(boiler.get_fuel_inventory().get_item_count("coal") == 4 and chest.get_item_count("coal") == 0)
-  local craft = assert(order({ action = "craft", item = "iron-gear-wheel", count = 3 }))
+  cmd("ask", "Цель — собрать комплект")
+  local kit = send("poll")
+  local started_goal = assert(goal_tool(kit, {
+    op = "start",
+    title = "Собрать комплект",
+    steps = { "Скрафтить три шестерни", "Проверить комплект" },
+  }).goal)
+  local craft = assert(send("propose", { action = "craft", item = "iron-gear-wheel", count = 3 }))
+  assert(send("reply", { message = "Собираю." }).sent)
+  assert(Goals.snapshot(desktop).running and not send("poll").event)
+  cmd("ask", "Уточни план")
+  local edit = send("poll")
+  assert(goal_tool(edit, { op = "advance", evidence = "premature" }).error == "goal_busy")
+  local changed = goal_tool(
+    edit,
+    { op = "update", steps = { "Скрафтить три шестерни", "Проверить сундук" } }
+  ).goal
+  assert(changed.id == started_goal.id and changed.running and changed.version > started_goal.version)
+  assert(send("reply", { message = "Уточнил." }).sent)
   assert(craft.missing["iron-plate"] == 5, api.table_to_json(craft))
   assert(craft.started and not pending)
   for i = 1, 6 do
@@ -491,6 +567,7 @@ function M.smoke()
   reopened.activity = nil -- simulate reopening a window saved by 0.3.0
   refresh(desktop)
   assert(desktop.gui.screen.fai_engineer_window.compose.fai_chat_input.text == "черновик")
+  assert(Goals.snapshot(desktop).running and not Goals.event(desktop))
   assert(
     #storage.companion_history[1] == 0
       and Dialog.cursor(desktop).last == 0
@@ -563,13 +640,20 @@ real_script.on_nth_tick(5, function()
     assert(found.total == 1 and found.rows[1].name == "wooden-chest" and not found.rows[1].tracked)
     assert(live.tiles >= 1 and live.by_name["stone-path"] >= 1)
     local tiles = World.tools.ghost_search(desktop, { type = "tile-ghost", name = "stone-path" })
-    assert(tiles.total == 1 and tiles.rows[1].type == "tile-ghost" and not next(tiles.need))
+    assert(tiles.total == 1 and tiles.rows[1].type == "tile-ghost" and tiles.need["stone-brick"] == 1)
     assert(storage.test_old_tile.destroy())
     assert(storage.test_old_ghost.destroy())
     local pin = Pins.list(desktop, {}).rows[1]
     assert(pin.id == storage.test_pin and pin.label == "Точка")
     assert(Pins.change(desktop, { op = "remove", id = pin.id }).removed == 1)
     log("PIN_RELOAD_OK")
+    local g = Goals.snapshot(desktop)
+    assert(
+      g.title == "Собрать комплект"
+        and g.steps[2] == "Проверить сундук"
+        and g.running
+        and not Goals.event(desktop)
+    )
     log("GHOST_RELOAD_OK")
     storage.restored = true
   end
@@ -628,6 +712,23 @@ real_script.on_nth_tick(5, function()
     local built = assert(s.find_entity("wooden-chest", { -3.5, 2.5 }))
     assert(c.get_item_count("wooden-chest") == 0)
     built.destroy()
+    local g = Goals.snapshot(desktop)
+    assert(not g.running and #g.reports == 1 and c.get_item_count("iron-gear-wheel") >= 3)
+    for i = 1, 2 do
+      local event = assert(Goals.event(desktop))
+      local turn = {}
+      Goals.open(desktop, turn, event)
+      local result = Goals.edit(
+        desktop,
+        turn,
+        { op = "advance", id = g.id, version = g.version, evidence = i == 1 and "3 gears" or "1 chest" }
+      )
+      g = assert(result.goal)
+      Goals.close(desktop, turn, false)
+    end
+    assert(g.status == "done" and #g.completed == 2 and not Goals.event(desktop))
+    Goals.local_command(desktop, "clear goal")
+    log("GOAL_RELOAD_OK")
     storage.test_phase = "craft"
     log("SAVED_QUEUE_OK")
     return
@@ -636,6 +737,12 @@ real_script.on_nth_tick(5, function()
     local o = assert(storage.companion_work.order)
     assert(o.site.valid and not o.rebuilt)
     if o.stage == "waiting" then
+      local far = assert(s.find_entity("iron-chest", { 1024.5, 1024.5 }))
+      assert(
+        far.get_item_count("copper-plate") == 77 and c.position.x < 200,
+        "Pointless trip while a mandatory material is missing"
+      )
+      log("DEFER_BLOCKED_TRIP_OK")
       Work.stop(desktop)
       storage.test_phase = "red_retry"
     end

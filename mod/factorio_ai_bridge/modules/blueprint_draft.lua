@@ -2,7 +2,7 @@
 -- unrecognized settings, tags and encoded data stay local to the session.
 local C = require("modules.circuit_logic")
 local util = require("modules.util")
-local S = require("modules.materials")
+local Recipes = require("modules.machine_recipes")
 local D = {}
 local drafts, seq = {}, 0
 local families = {
@@ -23,9 +23,6 @@ for _, list in ipairs(families) do
 end
 local function export(bp)
   if not bp or not bp.is_blueprint_setup() then
-    return
-  end
-  if next(bp.get_blueprint_tiles() or {}) then
     return
   end
   local code = bp.object_name == "LuaRecord" and bp.export_record() or bp.export_stack()
@@ -53,19 +50,6 @@ local function temporary(code, fn)
     return result
   end
 end
-local function compatible(force, name, machine)
-  local r = force.recipes[name]
-  if not r or not r.enabled then
-    return false
-  end
-  local cats = prototypes.entity[machine].crafting_categories or {}
-  for k, v in pairs(util.recipe_categories(prototypes.recipe[name])) do
-    if cats[type(k) == "string" and k or v] then
-      return true
-    end
-  end
-  return false
-end
 local function supported(p, e, name)
   if e.name == name then
     return true
@@ -73,14 +57,7 @@ local function supported(p, e, name)
   local item = util.item_to_place(name)
   local proto = prototypes.entity[name]
   local prev = prototypes.entity[e.name]
-  if
-    not proto
-    or not family[name]
-    or family[name] ~= family[e.name]
-    or not item
-    or not p.force.recipes[item]
-    or not p.force.recipes[item].enabled
-  then
+  if not proto or not family[name] or family[name] ~= family[e.name] or not item then
     return false
   end
   if proto.tile_width ~= prev.tile_width or proto.tile_height ~= prev.tile_height then
@@ -89,7 +66,7 @@ local function supported(p, e, name)
   if e.items and next(e.items) or (e.quality or "normal") ~= "normal" then
     return false
   end
-  if e.recipe and not S.recipe(p.force, e.recipe, name) then
+  if e.recipe and Recipes.check(p.force, e.recipe, name) then
     return false
   end
   if prev.type == "container" and (e.bar or e.filters) then
@@ -206,6 +183,7 @@ local function describe(p, data, a)
         y = e.position.y,
         direction = e.direction or 0,
         recipe = e.recipe,
+        quality = e.quality,
         choices = choices,
         logic = C.describe(e.name, e.control_behavior),
         reach = prototypes.entity[e.name].get_max_circuit_wire_distance(e.quality or "normal"),
@@ -251,7 +229,11 @@ function D.parts(p, a)
       width = proto.tile_width,
       height = proto.tile_height,
       locked = recipe and not recipe.enabled or false,
-      direct = proto.is_building and S.simple(item) or false,
+      direct = name ~= "space-platform-hub",
+      ghost = proto.type ~= "construction-robot"
+        and proto.type ~= "logistic-robot"
+        and proto.type ~= "plant"
+        and name ~= "space-platform-hub",
       reach = proto.get_max_circuit_wire_distance("normal"),
     }
   end
@@ -406,19 +388,33 @@ local function revise(p, data, a)
       modified[change.id] = true
       e.omitted = true
     elseif change.add then
+      if not editable(change.add) then
+        return nil, "direct_part"
+      end
       if
         change.id
-        or not editable(change.add)
         or type(change.x) ~= "number"
         or type(change.y) ~= "number"
         or not turn(change.direction or 0)
       then
         return
       end
+      if change.quality and not prototypes.quality[change.quality] then
+        return nil, "quality_unknown"
+      end
       local name = change.add
       local proto = prototypes.entity[name]
       if not proto then
         return
+      end
+      if name == "space-platform-hub" then
+        return nil, "platform_hub"
+      end
+      if
+        a.op ~= "direct"
+        and (proto.type == "construction-robot" or proto.type == "logistic-robot" or proto.type == "plant")
+      then
+        return nil, "no_ghost_type"
       end
       local w, h = size(name, change.direction or 0)
       if
@@ -427,13 +423,14 @@ local function revise(p, data, a)
         or math.abs(change.x) >= 1000000
         or math.abs(change.y) >= 1000000
       then
-        return
+        return nil, "draft_grid"
       end
       max = max + 1
       e = {
         entity_number = max,
         name = name,
         position = { x = change.x, y = change.y },
+        quality = change.quality,
         direction = change.direction or 0,
       }
       bp.entities[#bp.entities + 1] = e
@@ -480,12 +477,12 @@ local function revise(p, data, a)
       return
     end
     if change.recipe then
-      if
-        prototypes.entity[e.name].type ~= "assembling-machine"
-        or not compatible(p.force, change.recipe, e.name)
-        or (e.items and next(e.items))
-      then
-        return
+      local why = Recipes.check(p.force, change.recipe, e.name)
+      if why then
+        return nil, why
+      end
+      if e.items and next(e.items) then
+        return nil, "recipe_stock"
       end
       e.recipe = change.recipe
       modified[e.entity_number] = true
@@ -542,7 +539,13 @@ local function revise(p, data, a)
 end
 local function find(p, bp, a, clear, z)
   local rx, ry = 0, 0
-  for _, e in ipairs(bp.get_blueprint_entities()) do
+  if bp.get_blueprint_tiles then
+    for _, v in pairs(bp.get_blueprint_tiles() or {}) do
+      rx = math.max(rx, math.abs(v.position.x) + 1)
+      ry = math.max(ry, math.abs(v.position.y) + 1)
+    end
+  end
+  for _, e in ipairs(bp.get_blueprint_entities() or {}) do
     local proto = prototypes.entity[e.name]
     local w, h = proto.tile_width, proto.tile_height
     if (e.direction or 0) % 8 == 4 then
@@ -555,7 +558,12 @@ local function find(p, bp, a, clear, z)
     return
   end
   local center = a.x and { x = a.x, y = a.y } or p.position
-  if type(center.x) ~= "number" or type(center.y) ~= "number" or util.dist(center, p.position) > 512 then
+  if
+    type(center.x) ~= "number"
+    or type(center.y) ~= "number"
+    or math.abs(center.x) >= 1000000
+    or math.abs(center.y) >= 1000000
+  then
     return
   end
   local tried = 0
@@ -584,7 +592,8 @@ local function find(p, bp, a, clear, z)
         end
         tried = tried + 1
         if
-          util.dist(at, p.position) <= 512
+          math.abs(at.x) + x < 1000000
+          and math.abs(at.y) + y < 1000000
           and clear(p, at, x + 0.25, y + 0.25, z)
           and (not avoid_characters or p.surface.count_entities_filtered({
             area = { { at.x - x, at.y - y }, { at.x + x, at.y + y } },
@@ -678,12 +687,27 @@ function D.read(p, a, preview, selected, clear, zones)
   if d and not a.rotation then
     a.rotation = d.at.rotation
   end
+  local reason
   local at = temporary(code, function(bp)
     if bp.get_blueprint_entity_count() ~= #data.blueprint.entities or bp.blueprint_absolute_snapping then
       return
     end
     local roundtrip = load(export(bp))
     if not roundtrip or edge_set(roundtrip.blueprint) ~= edge_set(data.blueprint) then
+      return
+    end
+    local function settings(b)
+      local rows = {}
+      for _, e in ipairs(b.entities) do
+        if e.recipe then
+          rows[#rows + 1] = e.name .. "@" .. e.position.x .. "," .. e.position.y .. "=" .. e.recipe
+        end
+      end
+      table.sort(rows)
+      return table.concat(rows, ";")
+    end
+    if settings(roundtrip.blueprint) ~= settings(data.blueprint) then
+      reason = "recipe_rejected"
       return
     end
     local result = find(p, bp, a, clear, zones(p))
@@ -693,7 +717,7 @@ function D.read(p, a, preview, selected, clear, zones)
     return result
   end)
   if not at then
-    return { error = "draft_site" }
+    return { error = reason or "draft_site" }
   end
   seq = seq + 1
   drafts[seq - 6] = nil
@@ -759,7 +783,8 @@ function D.project(p, a, selected, clear, zones)
     if
       type(center.x) ~= "number"
       or type(center.y) ~= "number"
-      or util.dist(center, p.position) > 512
+      or math.abs(center.x) >= 1000000
+      or math.abs(center.y) >= 1000000
       or not turn(a.rotation or 0)
     then
       return nil, "range"

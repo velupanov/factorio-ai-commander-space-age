@@ -3,6 +3,7 @@
 local Lines = require("modules.production_line")
 local Materials = require("modules.materials")
 local Q = {}
+local Goals = require("modules.goals")
 -- Never cancel an already paid handcraft, change an assembler, or move
 -- another job past a delivery. Replan at the next idle inventory boundary.
 function Q.join(s, o, c)
@@ -22,7 +23,11 @@ function Q.join(s, o, c)
   if old + o.count > 10000 then
     return
   end
+  current.goal_id = o.goal_id or current.goal_id
   current.assessed = nil
+  if current.version then
+    current.version = current.version + 1
+  end
   current.requests = jobs
   jobs[#jobs + 1] = { item = o.item, count = o.count }
   current.need[o.item] = old + o.count
@@ -64,6 +69,7 @@ function Q.schedule(p, s, can_pause, project, say)
     if job.surface == p.surface.name then
       local report = Lines.verify(p, job, say)
       if report then
+        Goals.note(s.owner, job, report)
         say(report)
         table.remove(s.monitors, i)
       end
@@ -156,7 +162,7 @@ function Q.list(s, c)
   local blueprints = storage.companion_blueprints
   for _, q in ipairs(blueprints and blueprints.queue or {}) do
     if not q.started then
-      add({ action = "blueprint", center = q.center, count = q.total })
+      add({ action = "blueprint", center = q.center, count = q.total - (q.omitted or 0) })
     end
   end
   return tasks
